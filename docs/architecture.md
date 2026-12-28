@@ -28,6 +28,6 @@ Supabase CLI `start` needs Docker, which is not available here. Tests use plain 
 
 The record of the replaced FastAPI and Convex behavior is in [implemented/](implemented/). The direction is recorded in [adr/go-internal-platform.md](adr/go-internal-platform.md).
 
-## Dashboard boundary
+## Console boundary
 
-The console rail links Definitions, Tools, and Approvals beside the existing run pages. Those three call the agent API. Product routes stay on the business API. `frontend/src/lib/mock-data.ts` remains the compatibility shim the older pages import.
+Runs, agents, tools, threads and run approvals call the agent API through `/agent-api`. Requests, automations and settings call the business API. The status of each part is in [completeness.md](completeness.md).
