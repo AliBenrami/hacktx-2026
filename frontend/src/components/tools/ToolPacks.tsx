@@ -2,24 +2,11 @@
 
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import Icon from "@/components/ui/Icon";
-import { readToken } from "@/product/api";
+import { agentRequest } from "@/lib/api";
+import { loadPacks, packIcon, toolLabel, usable, writes, type Pack } from "@/lib/packs";
 import { useEmployee } from "@/components/shell/ConsoleGate";
 import GitHubRepos, { GitHubReturn } from "./GitHubRepos";
 import s from "./ToolPacks.module.css";
-
-type PackTool = { id: string; name: string; description: string; side_effect: string };
-export type Pack = {
-  id: string;
-  name: string;
-  description: string;
-  connected: boolean;
-  account?: string;
-  method?: string;
-  token_accepted: boolean;
-  token_hint?: string;
-  oauth_available: boolean;
-  tools: PackTool[];
-};
 
 type Notice = { tone: "ok" | "err"; text: string };
 type OAuthMessage = { type: "agent-tool-oauth"; pack: string; result: string };
@@ -33,19 +20,8 @@ const oauthResults: Record<string, Notice> = {
   save_failed: { tone: "err", text: "Signed in, but the connection could not be saved." },
 };
 
-async function call<T>(path: string, init?: RequestInit): Promise<T> {
-  const headers = new Headers(init?.headers);
-  const token = readToken();
-  if (token) headers.set("Authorization", `Bearer ${token}`);
-  if (init?.body) headers.set("Content-Type", "application/json");
-  const response = await fetch(`/agent-api${path}`, { cache: "no-store", ...init, headers });
-  const body = await response.json().catch(() => null);
-  if (!response.ok) {
-    const message = body?.error?.message;
-    throw new Error(typeof message === "string" ? message : `Request failed (${response.status})`);
-  }
-  return body as T;
-}
+const call = <T,>(path: string, init?: RequestInit) =>
+  agentRequest<T>(path, init?.body ? { ...init, headers: { "Content-Type": "application/json" } } : init);
 
 export default function ToolPacks() {
   const employee = useEmployee();
@@ -64,8 +40,7 @@ export default function ToolPacks() {
   const popupRef = useRef<Window | null>(null);
 
   const refresh = useCallback(async () => {
-    const body = await call<{ packs: Pack[] }>("/tool-packs");
-    setPacks(body.packs);
+    setPacks((await loadPacks()).filter((p) => p.id !== "repo"));
     setLoading(false);
   }, []);
 
@@ -163,11 +138,11 @@ export default function ToolPacks() {
       setNotice({ tone: "ok", text: `${pack.name} disconnected.` });
     });
 
-  const connectedCount = packs.filter((pack) => pack.connected).length;
+  const connectedCount = packs.filter(usable).length;
   const normalizedQuery = query.trim().toLowerCase();
   const visiblePacks = packs.filter((pack) => {
     const matchesQuery = !normalizedQuery || [pack.name, pack.id, pack.description, ...pack.tools.flatMap((tool) => [tool.name, tool.id, tool.description])].some((value) => value.toLowerCase().includes(normalizedQuery));
-    return matchesQuery && (view === "discover" || pack.connected);
+    return matchesQuery && (view === "discover" || usable(pack));
   });
 
   return (
@@ -177,7 +152,7 @@ export default function ToolPacks() {
         <div className={s.toolbar}>
           <div className={s.tabs} aria-label="Integration view">
             <button type="button" aria-pressed={view === "discover"} className={view === "discover" ? s.activeTab : ""} onClick={() => setView("discover")}>Discover</button>
-            <button type="button" aria-pressed={view === "connected"} className={view === "connected" ? s.activeTab : ""} onClick={() => setView("connected")}>Connected <span>{connectedCount}</span></button>
+            <button type="button" aria-pressed={view === "connected"} className={view === "connected" ? s.activeTab : ""} onClick={() => setView("connected")}>Ready to use <span>{connectedCount}</span></button>
           </div>
           <label className={s.search}>
             <Icon name="search" size={15} className={s.searchIcon} />
@@ -186,7 +161,8 @@ export default function ToolPacks() {
         </div>
         <p className={s.lead}>
           Connect a service once, then choose its tools in an agent&apos;s settings.
-          Connections belong to {employee?.email || "your signed-in account"}. Built-in tools are read-only.
+          Connections belong to {employee?.email || "your signed-in account"}. Before a run changes anything in a
+          connected service, it stops and asks the person who started it.
         </p>
         {loading ? <p className={s.empty} role="status">Loading connections…</p> : visiblePacks.length === 0 ? (
           <p className={s.empty}>{view === "connected" ? "No integrations connected yet. Browse available tools to get started." : "No integrations match your search."}</p>
@@ -194,26 +170,26 @@ export default function ToolPacks() {
           {visiblePacks.map((pack) => (
             <article key={pack.id} className={s.pack}>
               <header className={s.packHeader}>
-                <span className={s.packIcon} aria-hidden="true">{pack.name.slice(0, 1)}</span>
+                <span className={s.packIcon} aria-hidden="true"><Icon name={packIcon(pack.id)} size={18} /></span>
                 <div className={s.packTitle}><h3>{pack.name}</h3><p>{pack.description}</p></div>
-                {pack.connected ? (
+                {pack.no_account ? <span className="tag ok">always on</span> : pack.connected ? (
                   <button type="button" className={`${s.switch} ${s.switchOn}`} role="switch" aria-checked="true" aria-label={`Disable ${pack.name}`} disabled={busy === pack.id} onClick={() => disconnect(pack)}><span /></button>
                 ) : (
                   <button type="button" className={s.addButton} aria-label={`Set up ${pack.name}`} title={`Set up ${pack.name}`} disabled={busy === pack.id || (pack.id !== "github" && !pack.oauth_available && !pack.token_accepted)} onClick={() => { setGithubMode(null); setSelected(pack); }}><span aria-hidden="true">+</span></button>
                 )}
               </header>
-              {pack.connected && <p className={s.account}>{pack.account || "Connected"} · {pack.method === "oauth" ? "Signed in" : "Access token"}</p>}
+              {pack.connected && !pack.no_account && <p className={s.account}>{pack.account || "Connected"} · {pack.method === "oauth" ? "Signed in" : "Access token"}</p>}
               <details>
-                <summary>What this connection can access</summary>
+                <summary>{pack.tools.length} {pack.tools.length === 1 ? "tool" : "tools"}</summary>
                 <ul className={s.tools}>
                   {pack.tools.map((tool) => (
-                    <li key={tool.id}>{tool.description}</li>
+                    <li key={tool.id}><b>{toolLabel(tool)}</b>{writes(tool) && <span className="tag warn">asks first</span>}<br />{tool.description}</li>
                   ))}
                 </ul>
               </details>
-              {(pack.connected || pack.id === "github") && (
+              {((pack.connected && !pack.no_account) || pack.id === "github") && (
                 <div className={s.actions}>
-                  {pack.connected && <button type="button" className="btn" disabled={busy !== null} onClick={() => testConnection(pack)}>{busy === pack.id ? "Checking…" : "Test connection"}</button>}
+                  {pack.connected && !pack.no_account && <button type="button" className="btn" disabled={busy !== null} onClick={() => testConnection(pack)}>{busy === pack.id ? "Checking…" : "Test connection"}</button>}
                   {pack.id === "github" && <button type="button" className="btn" onClick={() => setRepos({ open: true, initial: null })}>Repositories</button>}
                 </div>
               )}
@@ -241,10 +217,11 @@ export default function ToolPacks() {
             </div>
           </> : <>
           {selected.id === "github" && <button type="button" className={s.back} onClick={() => setGithubMode(null)}>← Other ways to connect</button>}
-          <p className={s.dialogLead}>Sign in to your {selected.name} account to let your agents use its tools.</p>
-          {selected.oauth_available ? <button type="button" className={`btn solid ${s.signIn}`} disabled={busy === selected.id} onClick={() => signIn(selected)}>Continue with {selected.name}</button> : <p className={s.hint}>Account sign-in is not configured on this server yet.</p>}
+          <p className={s.dialogLead}>Connect {selected.name} to let your agents use its tools.</p>
+          {selected.oauth_available && <button type="button" className={`btn solid ${s.signIn}`} disabled={busy === selected.id} onClick={() => signIn(selected)}>Continue with {selected.name}</button>}
+          {!selected.oauth_available && !selected.token_accepted && <p className={s.hint}>Account sign-in is not configured on this server yet.</p>}
           {selected.token_accepted && <>
-            <div className={s.or}><span>or connect with an API key</span></div>
+            {selected.oauth_available && <div className={s.or}><span>or connect with an API key</span></div>}
             <form className={s.tokenForm} onSubmit={(event) => void saveToken(event)}>
               <label>{selected.token_hint || "API key"}
                 <input className="input mono" type="password" autoComplete="off" spellCheck={false} value={tokens[selected.id] ?? ""} onChange={(event) => setTokens((prev) => ({ ...prev, [selected.id]: event.target.value }))} required />

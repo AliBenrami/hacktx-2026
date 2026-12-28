@@ -9,7 +9,7 @@ export default function ToolsPage() {
     <>
       <PageHeader
         title="Tools"
-        sub="Connect your accounts to give workspace agents access to your documents, repositories, Notion pages, and Slack conversations."
+        sub="Connect the services your agents work in: code, tickets, errors, documents, chat and the web."
       />
       <ToolPacks />
       <details className={s.custom}>

@@ -23,14 +23,14 @@ export function materialize(plan: RunPlan, now: number): RunView {
   for (const c of plan.calls) calls[c.id] = { ...c, visible: false, st: "HIDDEN", text: "" };
   const used: Limits = { turns: 0, tools: 0, delegations: 0, parallel: 0, seconds: t / 1000 };
   const events: EventView[] = [];
-  let running = 0;
+  let running = 0; // specialists; the lead does not use up the parallel limit
 
   for (const o of plan.ops) {
     if (o.at > t) break;
     if (o.k === "agent") {
       const v = agents[o.agent] ?? (agents[o.agent] = { st: "PENDING", now: "" });
-      if (o.st === "RUNNING" && v.start === undefined) { v.start = o.at; running++; }
-      if (o.st !== "RUNNING" && v.start !== undefined && v.end === undefined) { v.end = o.at; running = Math.max(0, running - 1); }
+      if (o.st === "RUNNING" && v.start === undefined) { v.start = o.at; if (o.agent !== plan.agent) running++; }
+      if (o.st !== "RUNNING" && v.start !== undefined && v.end === undefined) { v.end = o.at; if (o.agent !== plan.agent) running = Math.max(0, running - 1); }
       v.st = o.st;
       v.now = o.now;
     } else if (o.k === "call") {

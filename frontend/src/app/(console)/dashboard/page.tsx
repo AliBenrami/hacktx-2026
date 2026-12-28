@@ -4,9 +4,12 @@ import Link from "next/link";
 import { useState } from "react";
 import NewRunDialog from "@/components/run/NewRunDialog";
 import PageHeader from "@/components/shell/PageHeader";
+import { useEmployee } from "@/components/shell/ConsoleGate";
 import Icon from "@/components/ui/Icon";
 import StatePill from "@/components/ui/StatePill";
-import { ago, compact, secs, usd } from "@/lib/format";
+import { startable } from "@/lib/agents";
+import { ago, compact, secs, usd, words } from "@/lib/format";
+import { canStartRuns } from "@/lib/permissions";
 import { useAllRuns, useNow, useStore } from "@/lib/store";
 import type { State } from "@/lib/types";
 import s from "../table.module.css";
@@ -16,18 +19,33 @@ const FILTERS: ("ALL" | State)[] = ["ALL", "RUNNING", "SUCCEEDED", "FAILED", "CA
 export default function DashboardPage() {
   const runs = useAllRuns();
   const now = useNow();
-  const { agentById, agents, openAgent, serviceError } = useStore();
+  const canStart = canStartRuns(useEmployee()?.roles);
+  const { agentById, agents, openAgent, serviceError, waiting } = useStore();
   const [st, setSt] = useState<"ALL" | State>("ALL");
   const [agent, setAgent] = useState("all");
   const [dialog, setDialog] = useState(false);
   const rows = runs.filter((r) => (st === "ALL" || r.state === st) && (agent === "all" || r.plan.agent === agent));
-  const picks = [...agents].sort((x, y) => Number(y.kind === "orchestrator") - Number(x.kind === "orchestrator"));
-  const listed = picks.length ? picks.map((a) => a.id) : [...new Set(runs.map((r) => r.plan.agent))];
+  const picks = agents.filter(startable).sort((x, y) => Number(y.kind === "orchestrator") - Number(x.kind === "orchestrator"));
+  const listed = agents.length ? agents.map((a) => a.id) : [...new Set(runs.map((r) => r.plan.agent))];
   const empty = serviceError && runs.length === 0 ? serviceError : runs.length === 0 ? "No runs yet." : "No runs match.";
 
   return (
     <>
-      <PageHeader title="Dashboard" sub="Agent runs recorded by the service, newest first. Open one to watch or replay it." actions={<button type="button" className="btn solid" onClick={() => setDialog(true)}><Icon name="play" size={15} />New run</button>} />
+      <PageHeader title="Dashboard" sub="Agent runs recorded by the service, newest first. Open one to watch or replay it." actions={canStart && <button type="button" className="btn solid" onClick={() => setDialog(true)}><Icon name="play" size={15} />New run</button>} />
+      {waiting.length > 0 && (
+        <section className={`card rise ${s.waiting}`} aria-label="Waiting for you">
+          {[...new Set(waiting.map((a) => a.run_id))].map((id) => {
+            const held = waiting.filter((a) => a.run_id === id);
+            const run = runs.find((r) => r.plan.id === id);
+            return (
+              <Link key={id} href={`/live-run/${id}`}>
+                <b>{agentById(run?.plan.agent ?? "")?.name ?? "A run"} needs your approval</b>
+                <span className="mono">{held.map((a) => a.tool_id).join(", ")}</span>
+              </Link>
+            );
+          })}
+        </section>
+      )}
       <div className={s.filters}>
         <div className={s.seg}>
           {FILTERS.map((f) => (
@@ -45,7 +63,8 @@ export default function DashboardPage() {
         {rows.length === 0 ? (
           <div className={s.empty}>
             <p className="muted">{empty}</p>
-            {runs.length === 0 && picks.length > 0 && (
+            {runs.length === 0 && !serviceError && !canStart && <p className="muted">Need an agent for something? <Link href="/requests" style={{ textDecoration: "underline" }}>Ask for one</Link>.</p>}
+            {runs.length === 0 && canStart && picks.length > 0 && (
               <div className={s.picks}>
                 {picks.map((a) => (
                   <button key={a.id} type="button" className="btn" onClick={() => openAgent(a.id)}>{a.name}</button>
@@ -63,7 +82,7 @@ export default function DashboardPage() {
                     <td><Link href={`/live-run/${r.plan.id}`} className="mono">{r.plan.id}</Link></td>
                     <td>{agentById(r.plan.agent)?.name ?? r.plan.agent}</td>
                     <td className={s.task}><Link href={`/live-run/${r.plan.id}`}>{r.plan.task}</Link></td>
-                    <td><StatePill state={r.state} />{r.plan.error && r.state === "FAILED" && <span className="tag err" style={{ marginLeft: 6 }}>{r.plan.error}</span>}</td>
+                    <td><StatePill state={r.state} />{waiting.some((a) => a.run_id === r.plan.id) && <span className="tag warn" style={{ marginLeft: 6 }}>needs you</span>}{r.plan.error && r.state === "FAILED" && <span className="tag err" style={{ marginLeft: 6 }}>{words(r.plan.error)}</span>}</td>
                     <td className={`${s.r} mono`}>{compact(r.plan.usage.tokensIn + r.plan.usage.tokensOut)}</td>
                     <td className={`${s.r} mono`}>{usd(r.plan.usage.cost)}</td>
                     <td className={`${s.r} mono`}>{r.state === "RUNNING" ? "…" : secs(r.elapsed)}</td>

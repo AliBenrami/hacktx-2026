@@ -3,17 +3,19 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { models, toolTiles as pickable } from "@/lib/catalog";
+import ToolPicker from "@/components/tools/ToolPicker";
+import { DEMO_MODEL, usable, useCatalog, writes, type Catalog } from "@/lib/packs";
 import { useStore } from "@/lib/store";
 import { DefinitionAPIError, definitionsApi } from "@/components/definitions/api";
 import PageHeader from "@/components/shell/PageHeader";
 import { useEmployee } from "@/components/shell/ConsoleGate";
 import Icon from "@/components/ui/Icon";
 import {
-  autoLayout, blankFlow, canConnect, connectedSteps, flowFromAgent, flowFromStages, newStep, presetById, presets,
-  problems, sizeOf, stagesOf, templates, toSpecs, uid, unchanged,
+  autoLayout, blankFlow, bump, canConnect, connectedSteps, flowFromAgent, flowFromStages, newStep, presetById, presets,
+  problems, sizeOf, stagesOf, templates, toSpecs, uid,
   type Flow, type FlowNode, type PresetId,
 } from "@/lib/builder";
+import { flowFromRequest } from "@/lib/requests";
 import s from "./Builder.module.css";
 
 const STORE = "nmc3-builder-draft";
@@ -33,7 +35,8 @@ const curve = (x1: number, y1: number, x2: number, y2: number) => {
 export default function Builder() {
   const router = useRouter();
   const employee = useEmployee();
-  const { agentById, refreshAgents } = useStore();
+  const { agents, agentById, refreshAgents } = useStore();
+  const catalog = useCatalog();
   const [flow, setFlow] = useState<Flow>(blankFlow);
   const [sel, setSel] = useState<Sel>(null);
   const [link, setLink] = useState<{ from: string; x: number; y: number } | null>(null);
@@ -55,6 +58,14 @@ export default function Builder() {
   useEffect(() => {
     const query = new URLSearchParams(window.location.search);
     fromId.current = query.get("from");
+    const request = query.get("request");
+    if (request) {
+      flowFromRequest(request)
+        .then((next) => { setFlow(next); setSel({ kind: "node", id: next.nodes.find((n) => n.kind === "step")!.id }); })
+        .catch((err: Error) => setNotice({ tone: "err", text: `The request could not be opened: ${err.message}` }))
+        .finally(() => { setReady(true); setFitTick((n) => n + 1); });
+      return;
+    }
     if (!fromId.current) {
       if (query.get("template") === "single") {
         const single = flowFromStages([["custom"]]);
@@ -238,18 +249,28 @@ export default function Builder() {
     setBusy(true);
     setNotice(null);
     const actor = employee?.display_name || employee?.email || "console";
+    // Every agent in the flow is saved at the flow's version: a run looks its
+    // specialists up at the lead's version, so an unedited step is saved too.
+    const send = async (f: Flow) => {
+      const specs = toSpecs(f, agents);
+      for (const spec of specs) await (publish ? definitionsApi.publish(actor, spec) : definitionsApi.draft(actor, spec));
+      return specs[specs.length - 1].id;
+    };
     try {
-      const specs = toSpecs(flow);
-      // Steps loaded from an agent and left untouched keep their current version.
-      const keep = new Set(flow.nodes.filter(unchanged).map((n) => n.source!.id));
-      for (const spec of specs) {
-        if (keep.has(spec.id) && spec !== specs[specs.length - 1]) continue;
-        if (publish) await definitionsApi.publish(actor, spec);
-        else await definitionsApi.draft(actor, spec);
+      let id: string;
+      try {
+        id = await send(flow);
+      } catch (err) {
+        // Someone already published this version; it cannot change, so take the next one.
+        if (!(err instanceof DefinitionAPIError) || err.code !== "IMMUTABLE") throw err;
+        const next = { ...flow, version: bump(flow.version) };
+        setFlow(next);
+        id = await send(next);
       }
       if (publish) {
         await refreshAgents();
-        router.push(`/agents#${encodeURIComponent(specs[specs.length - 1].id)}`);
+        if (!fromId.current) window.localStorage.removeItem(STORE);
+        router.push(`/agents#${encodeURIComponent(id)}`);
       } else {
         setNotice({ tone: "ok", text: `Draft of ${flow.name.trim()} saved.` });
       }
@@ -354,7 +375,7 @@ export default function Builder() {
                   <span className={s.ico}><Icon name={p.icon} size={18} /></span>
                   <b>{n.name || "Untitled step"}</b>
                   <span className={s.sub}>
-                    {loose ? "Not connected" : parallel.has(n.id) ? "Runs in parallel" : n.model ? models[n.model]?.label ?? n.model : "Service default"}
+                    {loose ? "Not connected" : parallel.has(n.id) ? "Runs in parallel" : n.model ? modelName(catalog, n.model) : n.tools.length ? `${n.tools.length} tool${n.tools.length > 1 ? "s" : ""}` : "No tools"}
                   </span>
                   <i data-port="out" className={`${s.port} ${s.out}`} onPointerDown={(e) => startLink(e, n)} title="Drag to the next step" />
                 </div>
@@ -367,7 +388,7 @@ export default function Builder() {
                 <p>Or drag a step in from the left.</p>
                 <div>
                   {templates.map((t) => (
-                    <button key={t.id} type="button" className="btn sm" title={t.hint} onClick={() => { setFlow((f) => ({ ...flowFromStages(t.stages, f.name), goal: f.goal })); setSel(null); setFitTick((n) => n + 1); }}>{t.label}</button>
+                    <button key={t.id} type="button" className="btn sm" title={t.hint} onClick={() => { setFlow((f) => ({ ...flowFromStages(t.stages, f.name || t.name), goal: f.goal })); setSel(null); setFitTick((n) => n + 1); }}>{t.label}</button>
                   ))}
                 </div>
               </div>
@@ -383,7 +404,7 @@ export default function Builder() {
 
         <aside className={`card ${s.inspector}`} aria-label="Details">
           {selected && selected.kind === "step" ? (
-            <StepForm key={selected.id} n={selected} agentName={steps.length === 1 ? flow.name : undefined} onAgentNameChange={(name) => setFlow((f) => ({ ...f, name, nodes: f.nodes.map((n) => n.id === selected.id ? { ...n, name: name || "Agent" } : n) }))} onChange={(c) => patch(selected.id, c)} onRemove={() => remove({ kind: "node", id: selected.id })} />
+            <StepForm key={selected.id} n={selected} catalog={catalog} agentName={steps.length === 1 ? flow.name : undefined} onAgentNameChange={(name) => setFlow((f) => ({ ...f, name, nodes: f.nodes.map((n) => n.id === selected.id ? { ...n, name: name || "Agent" } : n) }))} onChange={(c) => patch(selected.id, c)} onRemove={() => remove({ kind: "node", id: selected.id })} />
           ) : selectedEdge ? (
             <>
               <div className="ch"><h2>Connection</h2></div>
@@ -428,15 +449,22 @@ export default function Builder() {
         </aside>
       </div>
 
-      {json && <pre className={`card ${s.json}`}>{JSON.stringify(issues.length ? { problems: issues } : toSpecs(flow), null, 2)}</pre>}
+      {json && <pre className={`card ${s.json}`}>{JSON.stringify(issues.length ? { problems: issues } : toSpecs(flow, agents), null, 2)}</pre>}
     </>
   );
 }
 
-function StepForm({ n, agentName, onAgentNameChange, onChange, onRemove }: { n: FlowNode; agentName?: string; onAgentNameChange: (name: string) => void; onChange: (c: Partial<FlowNode>) => void; onRemove: () => void }) {
+const modelName = (c: Catalog, id: string) => c.models.find((m) => m.id === id)?.name ?? id;
+
+function StepForm({ n, catalog, agentName, onAgentNameChange, onChange, onRemove }: { n: FlowNode; catalog: Catalog; agentName?: string; onAgentNameChange: (name: string) => void; onChange: (c: Partial<FlowNode>) => void; onRemove: () => void }) {
   const toggle = (id: string) => onChange({ tools: n.tools.includes(id) ? n.tools.filter((t) => t !== id) : [...n.tools, id] });
-  // Tools an existing agent was given that have no tile; listed so they can be seen and removed.
-  const [others] = useState(() => n.tools.filter((id) => !pickable.some((t) => t.id === id)));
+  const { packs, models, defaultModel } = catalog;
+  // Tools an existing agent was given that no pack offers; listed so they can be seen and removed.
+  const [given] = useState(n.tools);
+  const others = given.filter((id) => !packs.some((p) => p.tools.some((t) => t.id === id)));
+  const used = packs.filter((p) => p.tools.some((t) => n.tools.includes(t.id)));
+  const missing = used.filter((p) => !usable(p));
+  const asks = used.flatMap((p) => p.tools).some((t) => writes(t) && n.tools.includes(t.id));
   return (
     <>
       <div className="ch"><h2>{n.name || "Step"}</h2><div className="right"><button type="button" className="btn ghost sm" onClick={onRemove}>Delete</button></div></div>
@@ -452,23 +480,17 @@ function StepForm({ n, agentName, onAgentNameChange, onChange, onRemove }: { n: 
         </label>
         <label>Model
           <select className="input" value={n.model} onChange={(e) => onChange({ model: e.target.value })}>
-            <option value="">Service default</option>
-            {Object.entries(models).map(([id, m]) => <option key={id} value={id}>{m.label}</option>)}
+            <option value="">{defaultModel ? `Service default (${modelName(catalog, defaultModel)})` : "Service default"}</option>
+            {n.model && !models.some((m) => m.id === n.model) && <option value={n.model}>{n.model} (not available)</option>}
+            {models.map((m) => <option key={m.id} value={m.id}>{m.name}{m.tools ? "" : " (cannot use tools)"}</option>)}
           </select>
         </label>
+        {(n.model || defaultModel) === DEMO_MODEL && <p className={s.muted}>The scripted demo uses real tools and approvals, but no AI. Pick another model for real answers.</p>}
         <div>
           <small className={s.label}>Tools it can use</small>
-          <div className={s.tools}>
-            {pickable.map((t) => {
-              const on = n.tools.includes(t.id);
-              return (
-                <button key={t.id} type="button" className={s.tool} aria-pressed={on} onClick={() => toggle(t.id)} title={`${t.name} · ${t.provider}${on ? "" : " (off)"}`}>
-                  <Icon name={t.icon} size={20} />
-                  <span>{t.name}</span>
-                </button>
-              );
-            })}
-          </div>
+          {!catalog.loaded && <p className={s.muted}>Loading tools…</p>}
+          {catalog.error && <p className={s.muted} role="alert">{catalog.error}</p>}
+          <ToolPicker packs={packs} selected={n.tools} onToggle={toggle} />
           {others.length > 0 && (
             <div className={s.others}>
               {others.map((id) => (
@@ -477,6 +499,8 @@ function StepForm({ n, agentName, onAgentNameChange, onChange, onRemove }: { n: 
             </div>
           )}
         </div>
+        {asks && <p className={s.muted}>Tools marked “asks first” change something outside this app. The run stops and shows you the exact change before it happens.</p>}
+        {missing.length > 0 && <p className={s.warn}>Connect {missing.map((p) => p.name).join(" and ")} on the <Link href="/tools">Tools page</Link> before running this agent.</p>}
         <details>
           <summary>Advanced</summary>
           <label>Max model turns

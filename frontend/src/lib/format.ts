@@ -9,6 +9,9 @@ export const usd = (n: number) => (n < 1 ? `$${n.toFixed(3)}` : `$${n.toFixed(2)
 
 export const compact = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(Math.round(n)));
 
+/** `BUDGET_EXCEEDED` → `Budget exceeded`. */
+export const words = (code: string) => code[0] + code.slice(1).toLowerCase().replace(/_/g, " ");
+
 export function ago(at: number, now: number) {
   const s = Math.max(0, (now - at) / 1000);
   if (s < 10) return "just now";

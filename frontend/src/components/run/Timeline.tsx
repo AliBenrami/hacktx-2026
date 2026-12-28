@@ -8,6 +8,7 @@ import s from "./Timeline.module.css";
 const tone: Partial<Record<EventType, string>> = {
   RUN_STARTED: s.run, AGENT_STARTED: s.run, TOOL_STARTED: s.run,
   TOOL_SUCCEEDED: s.ok, AGENT_SUCCEEDED: s.ok, RUN_SUCCEEDED: s.ok,
+  APPROVAL_REQUESTED: s.run, APPROVAL_GRANTED: s.ok, APPROVAL_REJECTED: s.err,
   TOOL_FAILED: s.err, DELEGATION_REJECTED: s.err, AGENT_FAILED: s.err, RUN_FAILED: s.err, RUN_CANCELLED: s.err,
 };
 

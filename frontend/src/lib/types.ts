@@ -1,16 +1,10 @@
-// Shapes shared by the config, the run simulator and the UI.
-// Run states, error codes and event types mirror agents/internal/contracts (v1).
+// Shapes shared by the run timeline and the UI.
+// Run states and event types mirror agents/internal/contracts (v1).
 
 import type { IconName } from "@/components/ui/Icon";
+import type { RunApproval } from "@/lib/api";
 
 export type State = "PENDING" | "RUNNING" | "SUCCEEDED" | "FAILED" | "CANCELLED";
-
-export type ErrorCode =
-  | "DELEGATION_DEPTH_EXCEEDED"
-  | "TOOL_NOT_ALLOWED"
-  | "BUDGET_EXCEEDED"
-  | "TIMEOUT"
-  | "OUTPUT_SCHEMA_INVALID";
 
 export type EventType =
   | "RUN_STARTED"
@@ -19,6 +13,9 @@ export type EventType =
   | "TOOL_SUCCEEDED"
   | "TOOL_FAILED"
   | "DELEGATION_REJECTED"
+  | "APPROVAL_REQUESTED"
+  | "APPROVAL_GRANTED"
+  | "APPROVAL_REJECTED"
   | "AGENT_SUCCEEDED"
   | "AGENT_FAILED"
   | "RUN_SUCCEEDED"
@@ -55,7 +52,7 @@ export type AgentDef = {
   state: string;
 };
 
-// ---------- Timeline produced by the simulator ----------
+// ---------- Timeline built from a stored run ----------
 
 export type Turn = {
   id: string;
@@ -99,9 +96,13 @@ export type RunPlan = {
   model?: string;
   usage: { tokensIn: number; tokensOut: number; cost: number };
   final: State;
-  error?: ErrorCode;
+  error?: string;
   errorDetail?: string;
   cancelledAt?: number;
+  /** Tool calls held for a person right now, when the run was loaded in full. */
+  approvals: RunApproval[];
+  /** The signed-in person may answer them. */
+  canDecide: boolean;
 };
 
 // ---------- What the UI renders at a moment in time ----------
