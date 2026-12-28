@@ -30,6 +30,7 @@ const (
 	ErrBudgetExceeded          ErrorCode = "BUDGET_EXCEEDED"
 	ErrTimeout                 ErrorCode = "TIMEOUT"
 	ErrOutputSchemaInvalid     ErrorCode = "OUTPUT_SCHEMA_INVALID"
+	ErrApprovalRejected        ErrorCode = "APPROVAL_REJECTED"
 	ErrInternal                ErrorCode = "INTERNAL"
 )
 
@@ -174,6 +175,7 @@ type RunFilter struct {
 // a person. Input is exactly what will be sent if it is approved.
 type RunApproval struct {
 	ID          string          `json:"id"`
+	RunID       string          `json:"run_id"`
 	AgentID     string          `json:"agent_id"`
 	ToolID      string          `json:"tool_id"`
 	Input       json.RawMessage `json:"input,omitempty"`

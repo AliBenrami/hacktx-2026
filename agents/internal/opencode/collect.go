@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/khangdoan514/hacktx-2026/agents/internal/contracts"
@@ -266,7 +267,7 @@ func (c *Coordinator) trackApprovals(ctx context.Context, run contracts.Run, lea
 		}
 		for _, request := range requests {
 			current[request.ID] = contracts.RunApproval{
-				ID: request.ID, AgentID: agents[session], ToolID: canonicalToolID(request.Action),
+				ID: request.ID, RunID: run.ID, AgentID: agents[session], ToolID: canonicalToolID(request.Action),
 				Input: request.Metadata.Input, RequestedAt: now(), SessionID: session,
 			}
 		}
@@ -355,6 +356,11 @@ func callError(code contracts.ErrorCode, state map[string]any) *contracts.RunErr
 			}
 		case "permission.rejected":
 			code = contracts.ErrToolNotAllowed
+		case "aborted":
+			// OpenCode's wording for a permission request answered with "reject".
+			if strings.Contains(text, "declined") {
+				code, message = contracts.ErrApprovalRejected, "a person rejected this call"
+			}
 		}
 	}
 	return &contracts.RunError{Code: code, Message: message}
@@ -465,7 +471,11 @@ func (c *Coordinator) mapSession(run contracts.Run, definition contracts.AgentDe
 					if child.State == contracts.StateSucceeded {
 						emit(&child.ID, "AGENT_SUCCEEDED", nil, done)
 					} else {
-						emit(&child.ID, "AGENT_FAILED", map[string]any{"code": contracts.ErrInternal}, done)
+						code := contracts.ErrInternal
+						if child.Error != nil {
+							code = child.Error.Code
+						}
+						emit(&child.ID, "AGENT_FAILED", map[string]any{"code": code}, done)
 					}
 					break
 				}
@@ -599,6 +609,9 @@ func mapChild(run contracts.Run, version, parentID, agent string, call contracts
 			failure = "agent session ended as " + report.session.Outcome
 		}
 		child.Error = &contracts.RunError{Code: contracts.ErrInternal, Message: clip(failure, 300)}
+		if last := len(tools) - 1; last >= 0 && tools[last].Error != nil && tools[last].Error.Code == contracts.ErrApprovalRejected {
+			child.Error = tools[last].Error // rejecting a call ends the specialist's session
+		}
 	}
 	return child, tools, usage
 }

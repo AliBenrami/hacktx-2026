@@ -235,3 +235,23 @@ func TestRunsBelongToTheirOwner(t *testing.T) {
 		t.Fatalf("bad decision %d", got.Code)
 	}
 }
+
+func TestRunListNamesOnlyApprovalsTheCallerCanAnswer(t *testing.T) {
+	run := contracts.Run{ID: "run-1", TenantID: "org", ActorID: "ada", State: contracts.StateRunning, AgentID: "a", Version: "1.0.0"}
+	var decided []string
+	h := New(holding{fakeCoordinator{run}, &decided}, listingStore{fakeStore{run}, []contracts.Run{run}}, fakeEvents{}, nil)
+	for _, tc := range []struct {
+		user, roles string
+		want        bool
+	}{{"ada", "ai_engineer", true}, {"bob", "administrator", true}, {"bob", "operator", false}} {
+		req := httptest.NewRequest("GET", "/v1/agent-runs", nil)
+		req.Header.Set("X-NMC3-User", tc.user)
+		req.Header.Set("X-NMC3-Tenant", "org")
+		req.Header.Set("X-NMC3-Roles", tc.roles)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != 200 || strings.Contains(rec.Body.String(), `"per_1"`) != tc.want {
+			t.Errorf("%s %s: %d %s", tc.user, tc.roles, rec.Code, rec.Body.String())
+		}
+	}
+}

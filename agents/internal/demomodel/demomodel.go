@@ -8,8 +8,10 @@ package demomodel
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -26,6 +28,7 @@ type message struct {
 	Role      string          `json:"role"`
 	Content   json.RawMessage `json:"content"`
 	ToolCalls []toolCall      `json:"tool_calls,omitempty"`
+	AnswersID string          `json:"tool_call_id,omitempty"`
 }
 
 type toolCall struct {
@@ -127,6 +130,7 @@ func decide(req request) (string, []toolCall) {
 	var results []string
 	called := map[string]bool{}
 	delegated := map[string]bool{}
+	names := map[string]string{}
 	n, returned := 0, 0
 	for _, m := range req.Messages {
 		text := contentText(m.Content)
@@ -137,19 +141,20 @@ func decide(req request) (string, []toolCall) {
 			if strings.Contains(text, "<background-result") {
 				// OpenCode reports each finished specialist as a user message.
 				returned += strings.Count(text, "<background-result")
-				results = append(results, clip(backgroundTag.ReplaceAllString(text, ""), 600))
+				results = append(results, digest(backgroundTag.ReplaceAllString(text, "")))
 				continue
 			}
 			all.WriteString(text + "\n")
 			user.WriteString(text + "\n")
 		case "tool":
 			if !strings.HasPrefix(text, "The subagent is working in the background") {
-				results = append(results, clip(text, 600))
+				results = append(results, "- "+names[m.AnswersID]+": "+digest(text))
 			}
 		}
 		for _, c := range m.ToolCalls {
 			n++
 			called[c.Function.Name] = true
+			names[c.ID] = strings.TrimPrefix(c.Function.Name, "tools_")
 			var args struct {
 				Agent string `json:"agent"`
 			}
@@ -208,7 +213,7 @@ func decide(req request) (string, []toolCall) {
 	}
 	summary := Notice + " Task: " + clip(task, 300)
 	if len(results) > 0 {
-		summary += "\n\nWhat the steps returned:\n" + strings.Join(results, "\n")
+		summary += stepsMark + strings.Join(results, "\n")
 	}
 	if schema, ok := outputSchema(all.String()); ok {
 		b, _ := json.Marshal(example(schema, summary))
@@ -291,12 +296,69 @@ func fill(t tool, task string, results []string) (map[string]any, bool) {
 	return args, true
 }
 
+const stepsMark = "\n\nWhat the steps returned:\n"
+
+// digest turns a tool's JSON or a specialist's report into a line a person can read.
+func digest(text string) string {
+	text = strings.TrimSpace(text)
+	var value any
+	if json.Unmarshal([]byte(text), &value) != nil {
+		return clip(text, 300)
+	}
+	if m, ok := value.(map[string]any); ok {
+		if failure, ok := m["error"].(map[string]any); ok {
+			if message, ok := failure["message"].(string); ok {
+				return "failed: " + clip(message, 200)
+			}
+		}
+	}
+	if m, ok := value.(map[string]any); ok && len(m) == 1 {
+		for _, v := range m {
+			if report, ok := v.(string); ok {
+				if _, steps, found := strings.Cut(report, stepsMark); found {
+					return clip(steps, 600)
+				}
+				return clip(report, 600)
+			}
+		}
+	}
+	var found []string
+	var walk func(v any)
+	walk = func(v any) {
+		switch v := v.(type) {
+		case []any:
+			for _, item := range v {
+				walk(item)
+			}
+		case map[string]any:
+			for _, key := range []string{"title", "name", "url"} {
+				if s, ok := v[key].(string); ok && s != "" {
+					found = append(found, clip(s, 100))
+				}
+			}
+			for _, key := range slices.Sorted(maps.Keys(v)) {
+				walk(v[key])
+			}
+		}
+	}
+	walk(value)
+	if len(found) == 0 && strings.Contains(text, "[]") {
+		return "nothing found"
+	}
+	if len(found) == 0 {
+		return clip(text, 160)
+	}
+	return strings.Join(found[:min(len(found), 4)], ", ")
+}
+
 func taskOf(user string) string {
 	if m := inputLine.FindStringSubmatch(user); m != nil {
 		var in map[string]any
 		if json.Unmarshal([]byte(m[1]), &in) == nil {
-			if task, ok := in["task"].(string); ok {
-				return task
+			for _, key := range []string{"task", "question"} {
+				if task, ok := in[key].(string); ok {
+					return task
+				}
 			}
 		}
 		return m[1]

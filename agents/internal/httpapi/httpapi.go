@@ -41,6 +41,10 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.listAgents(w, r)
 		return
 	}
+	if r.URL.Path == "/v1/models" && r.Method == http.MethodGet {
+		h.listModels(w, r)
+		return
+	}
 	if r.URL.Path == "/v1/agent-runs" && r.Method == http.MethodPost {
 		h.start(w, r)
 		return
@@ -159,7 +163,33 @@ func (h *handler) listRuns(w http.ResponseWriter, r *http.Request) {
 	if runs == nil {
 		runs = []contracts.Run{}
 	}
-	writeJSON(w, http.StatusOK, contracts.RunsResponse{Runs: runs})
+	out := contracts.RunsResponse{Runs: runs}
+	if a, ok := h.coordinator.(approver); ok {
+		for _, run := range runs {
+			if viewerOf(r).decides(run) {
+				out.PendingApprovals = append(out.PendingApprovals, a.Approvals(run.ID)...)
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// listModels reports what the execution backend can call right now.
+func (h *handler) listModels(w http.ResponseWriter, r *http.Request) {
+	type modeler interface {
+		Models(ctx context.Context) (contracts.ModelsResponse, error)
+	}
+	c, ok := h.coordinator.(modeler)
+	if !ok {
+		writeError(w, http.StatusNotFound, contracts.ErrNotFound, "endpoint not found")
+		return
+	}
+	out, err := c.Models(r.Context())
+	if err != nil {
+		writeError(w, http.StatusBadGateway, contracts.ErrInternal, "the model list could not be loaded")
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (h *handler) getRun(w http.ResponseWriter, r *http.Request, id string) {

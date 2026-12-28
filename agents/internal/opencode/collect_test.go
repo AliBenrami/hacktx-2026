@@ -201,3 +201,14 @@ func TestMissingConnectionStopsBeforeStart(t *testing.T) {
 		t.Fatalf("err=%v", err)
 	}
 }
+
+func TestRejectedCallSaysSo(t *testing.T) {
+	declined := map[string]any{"status": "error", "error": map[string]any{"type": "aborted", "message": "The user declined this tool call"}}
+	if got := callError(contracts.ErrInternal, declined); got.Code != contracts.ErrApprovalRejected {
+		t.Fatalf("%+v", got)
+	}
+	stopped := map[string]any{"status": "error", "error": map[string]any{"type": "aborted", "message": "Step interrupted"}}
+	if got := callError(contracts.ErrInternal, stopped); got.Code != contracts.ErrInternal {
+		t.Fatalf("%+v", got)
+	}
+}
