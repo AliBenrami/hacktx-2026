@@ -46,13 +46,7 @@ func do(h http.Handler, method, path, body string) *httptest.ResponseRecorder {
 func msg(kind string, parts ...map[string]any) opencode.Message {
 	m := opencode.Message{ID: kind, Type: kind}
 	for _, p := range parts {
-		m.Content = append(m.Content, struct {
-			Type  string         `json:"type"`
-			Text  string         `json:"text"`
-			Name  string         `json:"name"`
-			ID    string         `json:"id"`
-			State map[string]any `json:"state"`
-		}{Type: p["type"].(string), Text: str(p["text"]), Name: str(p["name"]), State: map[string]any{"status": "completed"}})
+		m.Content = append(m.Content, opencode.Part{Type: p["type"].(string), Text: str(p["text"]), Name: str(p["name"]), State: map[string]any{"status": "completed"}})
 	}
 	return m
 }
@@ -84,13 +78,7 @@ func TestTranscriptShowsOriginalUserTextWithAttachmentContext(t *testing.T) {
 
 func TestTranscriptIncludesOpenCodeToolContent(t *testing.T) {
 	message := opencode.Message{ID: "assistant-tool", Type: "assistant"}
-	message.Content = append(message.Content, struct {
-		Type  string         `json:"type"`
-		Text  string         `json:"text"`
-		Name  string         `json:"name"`
-		ID    string         `json:"id"`
-		State map[string]any `json:"state"`
-	}{Type: "tool", Name: "shell", State: map[string]any{
+	message.Content = append(message.Content, opencode.Part{Type: "tool", Name: "shell", State: map[string]any{
 		"status":  "completed",
 		"input":   map[string]any{"command": "pwd"},
 		"content": []any{map[string]any{"type": "text", "text": "/work"}},
@@ -200,3 +188,61 @@ func (ownerStore) Files(context.Context, string, string, string) ([]Attachment, 
 }
 
 func (ownerStore) Save(context.Context, Thread) error { return nil }
+
+type askingBackend struct {
+	*fake
+	agent   string
+	pending []opencode.PermissionRequest
+	replies []string
+}
+
+func (b *askingBackend) CreateSession(_ context.Context, _, _, agent, _, _ string) (opencode.Session, error) {
+	b.agent = agent
+	return opencode.Session{ID: "ses_1"}, nil
+}
+func (b *askingBackend) PermissionRequests(context.Context, string) ([]opencode.PermissionRequest, error) {
+	return b.pending, nil
+}
+func (b *askingBackend) ReplyPermission(_ context.Context, _, id, decision string) error {
+	b.replies = append(b.replies, id+":"+decision)
+	return nil
+}
+
+func TestOnlyOperatorsReachTheMachine(t *testing.T) {
+	backend := &askingBackend{fake: &fake{}, pending: []opencode.PermissionRequest{
+		{ID: "per_shell", Action: "shell"}, {ID: "per_issue", Action: "tools_github_create_issue"},
+	}}
+	h := New(backend, "/work", "thread", "demo/scripted")
+	as := func(roles, path, body string) int {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		req.Header.Set("X-NMC3-Roles", roles)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	for _, tc := range []struct{ roles, want string }{
+		{"requester", "thread"}, {"requester,ai_engineer", "thread"}, {"", "thread"},
+		{"operator", "thread-operator"}, {"requester, administrator", "thread-operator"},
+	} {
+		if code := as(tc.roles, "/v1/threads", `{}`); code != http.StatusCreated || backend.agent != tc.want {
+			t.Fatalf("%q: %d %s, want %s", tc.roles, code, backend.agent, tc.want)
+		}
+	}
+	reply := func(roles, request, decision string) int {
+		return as(roles, "/v1/threads/ses_1/permissions/"+request+"/reply", `{"decision":"`+decision+`"}`)
+	}
+	if code := reply("requester", "per_shell", "once"); code != http.StatusForbidden {
+		t.Fatalf("requester approved a shell command: %d", code)
+	}
+	if code := reply("requester", "per_unknown", "once"); code != http.StatusForbidden {
+		t.Fatalf("requester approved an unknown request: %d", code)
+	}
+	for _, ok := range [][3]string{{"requester", "per_shell", "reject"}, {"requester", "per_issue", "once"}, {"operator", "per_shell", "once"}} {
+		if code := reply(ok[0], ok[1], ok[2]); code != http.StatusOK {
+			t.Fatalf("%v: %d", ok, code)
+		}
+	}
+	if got := strings.Join(backend.replies, " "); got != "per_shell:reject per_issue:once per_shell:once" {
+		t.Fatalf("replies %s", got)
+	}
+}

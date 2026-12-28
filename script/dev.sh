@@ -44,6 +44,9 @@ trap 'kill 0' EXIT
     export DATABASE_URL="$agent_db"
   fi
   export PATH="${HOME}/.opencode/bin:${PATH}"
+  # Without a configured model, runs use the scripted demo (no AI, no key).
+  export OPENCODE_MODEL="${OPENCODE_MODEL:-demo/scripted}"
+  export NMC3_DEMO_MODEL_ADDR="${NMC3_DEMO_MODEL_ADDR-127.0.0.1:49375}"
   go run ./cmd/nmc3-agent
 ) &
 (cd "$ROOT/frontend" && npm run dev) &

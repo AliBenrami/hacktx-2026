@@ -353,7 +353,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	if title == "" {
 		title = "Thread"
 	}
-	session, err := h.backend.CreateSession(r.Context(), h.workdir, title, h.agent, provider, modelID)
+	session, err := h.backend.CreateSession(r.Context(), h.workdir, title, h.profile(r), provider, modelID)
 	if err != nil {
 		log.Printf("create thread: %v", err)
 		fail(w, http.StatusBadGateway, contracts.ErrInternal, "could not start a thread")
@@ -368,6 +368,24 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	}
 	thread.Files = []Attachment{}
 	write(w, http.StatusCreated, thread)
+}
+
+// mayUseMachine limits shell and file edits, which act on the server itself, to
+// the roles that run it.
+func mayUseMachine(r *http.Request) bool {
+	for _, role := range strings.Split(r.Header.Get("X-NMC3-Roles"), ",") {
+		if role = strings.TrimSpace(role); role == "operator" || role == "administrator" {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *Handler) profile(r *http.Request) string {
+	if mayUseMachine(r) {
+		return h.agent + "-operator"
+	}
+	return h.agent
 }
 
 func (h *Handler) get(w http.ResponseWriter, r *http.Request, id string) {
@@ -643,6 +661,17 @@ func (h *Handler) pendingPermissions(ctx context.Context, id string) []opencode.
 	return requests
 }
 
+// onConnectedAccount reports whether a pending request is for a tool that acts
+// through the caller's own connected accounts.
+func (h *Handler) onConnectedAccount(ctx context.Context, id, requestID string) bool {
+	for _, request := range h.pendingPermissions(ctx, id) {
+		if request.ID == requestID {
+			return strings.HasPrefix(request.Action, "tools_")
+		}
+	}
+	return false
+}
+
 func (h *Handler) replyPermission(w http.ResponseWriter, r *http.Request, id, requestID string) {
 	if !idPattern.MatchString(requestID) {
 		fail(w, http.StatusBadRequest, contracts.ErrInvalidInput, "invalid permission request")
@@ -662,6 +691,12 @@ func (h *Handler) replyPermission(w http.ResponseWriter, r *http.Request, id, re
 	}
 	if req.Decision != "once" && req.Decision != "reject" {
 		fail(w, http.StatusBadRequest, contracts.ErrInvalidInput, "decision must be once or reject")
+		return
+	}
+	// A thread keeps the profile it was created with, so one that predates the
+	// role split, or outlives a role change, can still ask for the shell.
+	if req.Decision == "once" && !mayUseMachine(r) && !h.onConnectedAccount(r.Context(), id, requestID) {
+		fail(w, http.StatusForbidden, contracts.ErrToolNotAllowed, "only an operator or administrator can approve this")
 		return
 	}
 	backend, ok := h.backend.(interface {

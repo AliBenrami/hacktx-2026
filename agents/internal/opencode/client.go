@@ -175,24 +175,41 @@ type Message struct {
 	Text     string         `json:"text,omitempty"`
 	Metadata map[string]any `json:"metadata,omitempty"`
 	Agent    string         `json:"agent"`
-	Content  []struct {
-		Type  string         `json:"type"`
-		Text  string         `json:"text"`
-		Name  string         `json:"name"`
-		ID    string         `json:"id"`
-		State map[string]any `json:"state"`
-	} `json:"content"`
-	Error *struct {
+	Content  []Part         `json:"content"`
+	Time     Times          `json:"time"`
+	Error    *struct {
 		Type    string `json:"type"`
 		Message string `json:"message"`
 	} `json:"error,omitempty"`
 }
 
+// Part is one piece of an assistant message.
+type Part struct {
+	Type  string         `json:"type"`
+	Text  string         `json:"text"`
+	Name  string         `json:"name"`
+	ID    string         `json:"id"`
+	State map[string]any `json:"state"`
+	Time  Times          `json:"time"`
+}
+
+// Times are epoch milliseconds; zero means OpenCode did not report one.
+type Times struct {
+	Created   int64 `json:"created,omitempty"`
+	Completed int64 `json:"completed,omitempty"`
+}
+
 func (c *Client) CreateSession(ctx context.Context, directory, title, agent, providerID, modelID string) (Session, error) {
+	return c.CreateAgentSession(ctx, directory, title, agent, providerID, modelID, nil)
+}
+
+// CreateAgentSession also adds agent profiles that are not in the checked-in
+// opencode.jsonc, which is how an agent published from the builder runs.
+func (c *Client) CreateAgentSession(ctx context.Context, directory, title, agent, providerID, modelID string, profiles map[string]any) (Session, error) {
 	owner := toolpacks.ContextOwner(ctx)
-	if owner != "" {
+	if owner != "" || len(profiles) > 0 {
 		var err error
-		directory, err = connectionProject(directory, owner)
+		directory, err = connectionProject(directory, owner, profiles)
 		if err != nil {
 			return Session{}, err
 		}
@@ -256,6 +273,10 @@ type PermissionRequest struct {
 	ID        string   `json:"id"`
 	Action    string   `json:"action"`
 	Resources []string `json:"resources"`
+	// Metadata.Input is the exact tool input awaiting a decision.
+	Metadata struct {
+		Input json.RawMessage `json:"input,omitempty"`
+	} `json:"metadata"`
 }
 
 func (c *Client) PermissionRequests(ctx context.Context, sessionID string) ([]PermissionRequest, error) {

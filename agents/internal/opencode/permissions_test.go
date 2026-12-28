@@ -187,7 +187,7 @@ func TestThreadToolsRequireApprovalForOperations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rules := effectiveRules(cfg, "thread")
+	rules := effectiveRules(cfg, "thread-operator")
 	checks := []struct{ action, resource, want string }{
 		{"read", "README.md", "allow"},
 		{"read", ".env", "deny"},
@@ -264,4 +264,41 @@ func TestContractIDMapping(t *testing.T) {
 	if got := canonicalToolID("catalog_search"); got != "catalog.search" {
 		t.Fatal(got)
 	}
+}
+
+// Every tool that changes a connected account must ask in both chat profiles,
+// and only the operator profile may ask for the shell.
+func TestThreadProfilesAskBeforeWriting(t *testing.T) {
+	cfg, err := loadProjectPolicy(filepath.Join(agentsDir(t), "opencode.jsonc"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for profile, machine := range map[string]string{"thread": "deny", "thread-operator": "ask"} {
+		rules := effectiveRules(cfg, profile)
+		for _, pack := range toolpacks.Packs() {
+			for _, tool := range pack.Tools {
+				want := "allow"
+				if tool.Writes {
+					want = "ask"
+				}
+				if got := permissionEffect(rules, pack.OpenCodeName(tool), "*"); got != want {
+					t.Errorf("%s %s = %s, want %s", profile, pack.OpenCodeName(tool), got, want)
+				}
+			}
+		}
+		for _, action := range []string{"shell", "edit"} {
+			if got := permissionEffect(rules, action, "*"); got != machine {
+				t.Errorf("%s %s = %s, want %s", profile, action, got, machine)
+			}
+		}
+	}
+}
+
+func agentsDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }

@@ -32,6 +32,10 @@ type StartRunResponse struct {
 
 type RunResponse struct {
 	Run Run `json:"run"`
+	// PendingApprovals are tool calls the run is holding for a person.
+	PendingApprovals []RunApproval `json:"pending_approvals,omitempty"`
+	// CanDecide is true when the caller may answer them.
+	CanDecide bool `json:"can_decide,omitempty"`
 }
 
 type RunsResponse struct {

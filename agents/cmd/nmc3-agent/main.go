@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/khangdoan514/hacktx-2026/agents/internal/contracts"
 	defreg "github.com/khangdoan514/hacktx-2026/agents/internal/definitions"
+	"github.com/khangdoan514/hacktx-2026/agents/internal/demomodel"
 	"github.com/khangdoan514/hacktx-2026/agents/internal/extensions"
 	"github.com/khangdoan514/hacktx-2026/agents/internal/httpapi"
 	"github.com/khangdoan514/hacktx-2026/agents/internal/objectstore"
@@ -78,6 +80,9 @@ func run() error {
 	if err := readJSON(envDefault("NMC3_DEFINITIONS_FILE", "examples/definitions.json"), &definitions); err != nil {
 		return err
 	}
+	if err := serveDemoModel(); err != nil {
+		return err
+	}
 	opencodeURL := envDefault("OPENCODE_URL", "http://127.0.0.1:49374")
 	password, err := opencode.ResolvePassword()
 	if err != nil {
@@ -131,6 +136,29 @@ func run() error {
 	server := http.Server{Addr: addr, Handler: guardInternal(mux), ReadHeaderTimeout: 10 * time.Second}
 	log.Printf("NMC3 API listening on %s (OpenCode backend %s)", addr, opencodeURL)
 	return server.ListenAndServe()
+}
+
+// serveDemoModel starts the scripted model when NMC3_DEMO_MODEL_ADDR is set, so
+// the product can be tried without a model key. OpenCode calls it at
+// NMC3_DEMO_MODEL_URL, which defaults to the listen address.
+func serveDemoModel() error {
+	addr := os.Getenv("NMC3_DEMO_MODEL_ADDR")
+	if addr == "" {
+		return nil
+	}
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		return fmt.Errorf("listen for the demo model: %w", err)
+	}
+	if os.Getenv("NMC3_DEMO_MODEL_URL") == "" {
+		if err := os.Setenv("NMC3_DEMO_MODEL_URL", "http://"+addr+"/v1"); err != nil {
+			return err
+		}
+	}
+	server := &http.Server{Handler: demomodel.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	go func() { log.Printf("demo model stopped: %v", server.Serve(listener)) }()
+	log.Printf("scripted demo model %s/%s on %s (no AI)", demomodel.ProviderID, demomodel.ModelID, addr)
+	return nil
 }
 
 func saveRunContext(ctx context.Context, run contracts.Run, request contracts.StartRunRequest) error {
@@ -242,9 +270,6 @@ func mountPlatform(mux *http.ServeMux, databaseURL, definitionsFile string) (fun
 // second login.
 func guardInternal(next http.Handler) http.Handler {
 	token := os.Getenv("NMC3_INTERNAL_TOKEN")
-	if token == "" {
-		return next
-	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// The OAuth redirect comes straight from the browser. Its single-use
 		// state value is the check.
@@ -253,7 +278,7 @@ func guardInternal(next http.Handler) http.Handler {
 			return
 		}
 		got := r.Header.Get(platform.InternalHeader)
-		if subtle.ConstantTimeCompare([]byte(got), []byte(token)) != 1 {
+		if token != "" && subtle.ConstantTimeCompare([]byte(got), []byte(token)) != 1 {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}

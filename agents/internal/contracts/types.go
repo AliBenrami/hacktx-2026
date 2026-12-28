@@ -81,7 +81,7 @@ type ToolDefinition struct {
 	Description    string     `json:"description"`
 	InputSchema    JSONSchema `json:"input_schema"`
 	OutputSchema   JSONSchema `json:"output_schema"`
-	SideEffect     string     `json:"side_effect"` // v1: READ_ONLY
+	SideEffect     string     `json:"side_effect"` // READ_ONLY or WRITE
 	TimeoutSeconds int        `json:"timeout_seconds"`
 }
 
@@ -141,6 +141,10 @@ type Run struct {
 	State   State  `json:"state"`
 	AgentID string `json:"agent_id"`
 	Version string `json:"agent_version"`
+	// TenantID and ActorID are the employee who started the run. They are empty
+	// on runs that predate them.
+	TenantID string `json:"tenant_id,omitempty"`
+	ActorID  string `json:"actor_id,omitempty"`
 	// ModelID records the resolved model for inspection: the request override,
 	// or the service default (OPENCODE_MODEL) when the request omits one.
 	ModelID string `json:"model_id,omitempty"`
@@ -155,6 +159,26 @@ type Run struct {
 	ToolInvocations   []ToolInvocation  `json:"tool_invocations"`
 	CreatedAt         time.Time         `json:"created_at"`
 	UpdatedAt         time.Time         `json:"updated_at"`
+}
+
+// RunFilter narrows a run listing. An empty TenantID lists everything. With a
+// tenant, ActorID limits it to one employee; without an actor it covers the
+// tenant and older runs that recorded no owner.
+type RunFilter struct {
+	TenantID string
+	ActorID  string
+	Limit    int
+}
+
+// RunApproval is a tool call that changes something outside NMC3 and waits for
+// a person. Input is exactly what will be sent if it is approved.
+type RunApproval struct {
+	ID          string          `json:"id"`
+	AgentID     string          `json:"agent_id"`
+	ToolID      string          `json:"tool_id"`
+	Input       json.RawMessage `json:"input,omitempty"`
+	RequestedAt time.Time       `json:"requested_at"`
+	SessionID   string          `json:"-"`
 }
 
 // ValidModelID accepts OpenRouter-style "provider/name" IDs (with an optional

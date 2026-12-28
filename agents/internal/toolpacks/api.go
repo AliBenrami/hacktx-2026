@@ -69,6 +69,7 @@ type packView struct {
 	TokenAccepted  bool       `json:"token_accepted"`
 	TokenHint      string     `json:"token_hint,omitempty"`
 	OAuthAvailable bool       `json:"oauth_available"`
+	NoAccount      bool       `json:"no_account,omitempty"`
 	Tools          []toolView `json:"tools"`
 }
 
@@ -80,13 +81,13 @@ func (a *API) list(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		prov, _ := ProviderFor(p.ID)
-		v := packView{ID: p.ID, Name: p.Name, Description: p.Description, TokenAccepted: p.TokenHint != "", TokenHint: p.TokenHint, OAuthAvailable: prov.Configured(), Tools: []toolView{}}
+		v := packView{ID: p.ID, Name: p.Name, Description: p.Description, TokenAccepted: p.TokenHint != "", TokenHint: p.TokenHint, OAuthAvailable: prov.Configured(), NoAccount: p.NoAccount, Connected: p.NoAccount, Tools: []toolView{}}
 		if cred, ok := runner.Store.Get(p.ID); ok {
 			t := cred.ConnectedAt
 			v.Connected, v.Account, v.ConnectedAt, v.Method = true, cred.Account, &t, cred.Kind
 		}
 		for _, t := range p.Tools {
-			v.Tools = append(v.Tools, toolView{ID: p.ToolID(t), Name: t.Name, Description: t.Description, SideEffect: "READ_ONLY"})
+			v.Tools = append(v.Tools, toolView{ID: p.ToolID(t), Name: t.Name, Description: t.Description, SideEffect: t.SideEffect()})
 		}
 		views = append(views, v)
 	}
@@ -118,7 +119,7 @@ func (a *API) connect(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	account, err := a.Runner.GitHubLogin(ctx, token)
+	account, err := a.Runner.account(ctx, pack.ID, token)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "the token was rejected: "+err.Error())
 		return

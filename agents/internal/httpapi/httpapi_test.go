@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -66,7 +68,7 @@ type listingStore struct {
 	runs []contracts.Run
 }
 
-func (s listingStore) ListRuns(context.Context, int) ([]contracts.Run, error) {
+func (s listingStore) ListRuns(context.Context, contracts.RunFilter) ([]contracts.Run, error) {
 	return s.runs, nil
 }
 
@@ -169,3 +171,67 @@ func TestStartFixture(t *testing.T) {
 }
 
 func mustJSON(v any) []byte { b, _ := json.Marshal(v); return b }
+
+type holding struct {
+	fakeCoordinator
+	decided *[]string
+}
+
+func (h holding) Approvals(string) []contracts.RunApproval {
+	return []contracts.RunApproval{{ID: "per_1", ToolID: "github.create_issue", Input: json.RawMessage(`{"title":"T"}`)}}
+}
+func (h holding) DecideApproval(_ context.Context, run, id, actor string, approve bool) error {
+	*h.decided = append(*h.decided, fmt.Sprint(run, id, actor, approve))
+	return nil
+}
+
+func TestRunsBelongToTheirOwner(t *testing.T) {
+	run := contracts.Run{ID: "run-1", TenantID: "org", ActorID: "ada", State: contracts.StateRunning, AgentID: "a", Version: "1.0.0"}
+	var decided []string
+	do := func(run contracts.Run, method, path, body, user, tenant, roles string) *httptest.ResponseRecorder {
+		h := New(holding{fakeCoordinator{run}, &decided}, fakeStore{run}, fakeEvents{}, nil)
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("X-NMC3-User", user)
+		req.Header.Set("X-NMC3-Tenant", tenant)
+		req.Header.Set("X-NMC3-Roles", roles)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	legacy := run
+	legacy.TenantID, legacy.ActorID = "", ""
+	for _, tc := range []struct {
+		name                string
+		run                 contracts.Run
+		user, tenant, roles string
+		see, decide         int
+	}{
+		{"owner", run, "ada", "org", "ai_engineer", 200, 200},
+		{"colleague", run, "bob", "org", "ai_engineer,requester", 404, 404},
+		{"operator", run, "bob", "org", "operator", 200, 403},
+		{"administrator", run, "bob", "org", "administrator", 200, 200},
+		{"other company", run, "eve", "other", "administrator", 404, 404},
+		{"application worker", run, "", "", "", 200, 403},
+		{"old run, employee", legacy, "ada", "org", "ai_engineer", 404, 404},
+		{"old run, auditor", legacy, "bob", "org", "auditor", 200, 403},
+	} {
+		for _, path := range []string{"/v1/agent-runs/run-1", "/v1/agent-runs/run-1/events"} {
+			if got := do(tc.run, "GET", path, "", tc.user, tc.tenant, tc.roles); got.Code != tc.see {
+				t.Errorf("%s GET %s = %d, want %d", tc.name, path, got.Code, tc.see)
+			}
+		}
+		if got := do(tc.run, "POST", "/v1/agent-runs/run-1/approvals/per_1", `{"decision":"approve"}`, tc.user, tc.tenant, tc.roles); got.Code != tc.decide {
+			t.Errorf("%s decide = %d, want %d", tc.name, got.Code, tc.decide)
+		}
+	}
+	if len(decided) != 2 {
+		t.Fatalf("decided %v", decided)
+	}
+	detail := do(run, "GET", "/v1/agent-runs/run-1", "", "ada", "org", "").Body.String()
+	if !strings.Contains(detail, `"can_decide":true`) || !strings.Contains(detail, `"input":{"title":"T"}`) {
+		t.Fatal(detail)
+	}
+	if got := do(run, "POST", "/v1/agent-runs/run-1/approvals/per_1", `{"decision":"always"}`, "ada", "org", ""); got.Code != 400 {
+		t.Fatalf("bad decision %d", got.Code)
+	}
+}

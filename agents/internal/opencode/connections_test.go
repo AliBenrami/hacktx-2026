@@ -20,7 +20,7 @@ func TestEmployeeSessionsUseSeparateCredentialStores(t *testing.T) {
 	t.Setenv("NMC3_TOOLS_DIR", base)
 	locations := map[string]string{}
 	for _, owner := range []string{"org:alice", "org:bob"} {
-		dir, err := connectionProject(source, owner)
+		dir, err := connectionProject(source, owner, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

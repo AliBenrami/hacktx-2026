@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/khangdoan514/hacktx-2026/agents/internal/contracts"
+	"github.com/khangdoan514/hacktx-2026/internal/platform"
 )
 
 // New returns the versioned agent API. The coordinator owns execution; this
@@ -55,6 +56,10 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/v1/agent-runs/"), "/"); len(parts) == 3 && parts[0] != "" && parts[1] == "approvals" && parts[2] != "" && r.Method == http.MethodPost {
+		h.decide(w, r, parts[0], parts[2])
+		return
+	}
 	if strings.HasPrefix(r.URL.Path, "/v1/agent-runs/") && r.Method == http.MethodGet {
 		tail := strings.TrimPrefix(r.URL.Path, "/v1/agent-runs/")
 		if strings.HasSuffix(tail, "/events") {
@@ -82,6 +87,9 @@ func (h *handler) cancel(w http.ResponseWriter, r *http.Request, id string) {
 	c, ok := h.coordinator.(canceller)
 	if !ok {
 		writeError(w, http.StatusMethodNotAllowed, contracts.ErrInvalidInput, "method not allowed")
+		return
+	}
+	if _, ok := h.visibleRun(w, r, id); !ok {
 		return
 	}
 	if err := c.Cancel(r.Context(), id); err != nil {
@@ -136,14 +144,14 @@ func positiveLimits(l contracts.Limits) bool {
 
 func (h *handler) listRuns(w http.ResponseWriter, r *http.Request) {
 	type lister interface {
-		ListRuns(ctx context.Context, limit int) ([]contracts.Run, error)
+		ListRuns(ctx context.Context, filter contracts.RunFilter) ([]contracts.Run, error)
 	}
 	store, ok := h.runs.(lister)
 	if !ok {
 		writeJSON(w, http.StatusOK, contracts.RunsResponse{Runs: []contracts.Run{}})
 		return
 	}
-	runs, err := store.ListRuns(r.Context(), 40)
+	runs, err := store.ListRuns(r.Context(), viewerOf(r).filter())
 	if err != nil {
 		writeRunError(w, err)
 		return
@@ -155,9 +163,8 @@ func (h *handler) listRuns(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) getRun(w http.ResponseWriter, r *http.Request, id string) {
-	run, err := h.runs.Get(r.Context(), id)
-	if err != nil {
-		writeRunError(w, err)
+	run, ok := h.visibleRun(w, r, id)
+	if !ok {
 		return
 	}
 	if run.Invocations == nil {
@@ -166,7 +173,112 @@ func (h *handler) getRun(w http.ResponseWriter, r *http.Request, id string) {
 	if run.ToolInvocations == nil {
 		run.ToolInvocations = []contracts.ToolInvocation{}
 	}
-	writeJSON(w, http.StatusOK, contracts.RunResponse{Run: run})
+	writeJSON(w, http.StatusOK, h.detail(r, run))
+}
+
+// approver is the part of the coordinator that holds tool calls for a person.
+type approver interface {
+	Approvals(runID string) []contracts.RunApproval
+	DecideApproval(ctx context.Context, runID, approvalID, actor string, approve bool) error
+}
+
+func (h *handler) detail(r *http.Request, run contracts.Run) contracts.RunResponse {
+	out := contracts.RunResponse{Run: run, PendingApprovals: []contracts.RunApproval{}}
+	if a, ok := h.coordinator.(approver); ok {
+		out.PendingApprovals = a.Approvals(run.ID)
+	}
+	out.CanDecide = viewerOf(r).decides(run)
+	return out
+}
+
+// decide answers a tool call the run is holding. The call acts through the
+// connected accounts of whoever started the run, so only that person or an
+// administrator may approve it.
+func (h *handler) decide(w http.ResponseWriter, r *http.Request, runID, approvalID string) {
+	a, ok := h.coordinator.(approver)
+	if !ok {
+		writeError(w, http.StatusNotFound, contracts.ErrNotFound, "endpoint not found")
+		return
+	}
+	run, ok := h.visibleRun(w, r, runID)
+	if !ok {
+		return
+	}
+	who := viewerOf(r)
+	if !who.decides(run) {
+		writeError(w, http.StatusForbidden, contracts.ErrToolNotAllowed, "only the person who started this run or an administrator can decide")
+		return
+	}
+	var body struct {
+		Decision string `json:"decision"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&body) != nil || (body.Decision != "approve" && body.Decision != "reject") {
+		writeError(w, http.StatusBadRequest, contracts.ErrInvalidInput, "decision must be approve or reject")
+		return
+	}
+	if err := a.DecideApproval(r.Context(), runID, approvalID, who.user, body.Decision == "approve"); err != nil {
+		writeRunError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"id": approvalID, "decision": body.Decision})
+}
+
+// viewer is the employee cmd/api forwarded. A request without one comes from
+// the application's own workers, which already hold the internal token.
+type viewer struct {
+	user, tenant string
+	roles        map[string]bool
+}
+
+func viewerOf(r *http.Request) viewer {
+	v := viewer{user: r.Header.Get(platform.UserHeader), tenant: r.Header.Get(platform.TenantHeader), roles: map[string]bool{}}
+	for _, role := range strings.Split(r.Header.Get(platform.RolesHeader), ",") {
+		v.roles[strings.TrimSpace(role)] = true
+	}
+	return v
+}
+
+// oversees is true for roles whose job covers other people's runs. A run can
+// hold text from its owner's connected accounts, so everyone else sees theirs.
+func (v viewer) oversees() bool {
+	return v.roles["administrator"] || v.roles["operator"] || v.roles["auditor"] || v.roles["security_reviewer"]
+}
+
+func (v viewer) filter() contracts.RunFilter {
+	f := contracts.RunFilter{TenantID: v.tenant, ActorID: v.user, Limit: 40}
+	if v.oversees() {
+		f.ActorID = ""
+	}
+	return f
+}
+
+func (v viewer) sees(run contracts.Run) bool {
+	if v.user == "" {
+		return true
+	}
+	if v.oversees() {
+		return run.TenantID == "" || run.TenantID == v.tenant
+	}
+	return run.ActorID == v.user && run.TenantID == v.tenant
+}
+
+func (v viewer) decides(run contracts.Run) bool {
+	return v.user != "" && v.sees(run) && (run.ActorID == v.user || v.roles["administrator"])
+}
+
+// visibleRun loads a run the caller may see. Someone else's run looks missing.
+func (h *handler) visibleRun(w http.ResponseWriter, r *http.Request, id string) (contracts.Run, bool) {
+	run, err := h.runs.Get(r.Context(), id)
+	if err == nil && !viewerOf(r).sees(run) {
+		err = &contracts.RunError{Code: contracts.ErrNotFound, Message: "run not found"}
+	}
+	if err != nil {
+		writeRunError(w, err)
+		return contracts.Run{}, false
+	}
+	return run, true
 }
 
 func (h *handler) listEvents(w http.ResponseWriter, r *http.Request, id string) {
@@ -183,8 +295,7 @@ func (h *handler) listEvents(w http.ResponseWriter, r *http.Request, id string) 
 		}
 		after = n
 	}
-	if _, err := h.runs.Get(r.Context(), id); err != nil {
-		writeRunError(w, err)
+	if _, ok := h.visibleRun(w, r, id); !ok {
 		return
 	}
 	events, err := h.events.List(r.Context(), id, after)
