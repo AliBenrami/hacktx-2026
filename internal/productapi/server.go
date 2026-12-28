@@ -50,6 +50,10 @@ func (s *Server) Handler() http.Handler {
 		body, err := organization.Directory(ctx, tx)
 		return http.StatusOK, body, err
 	}))
+	mux.HandleFunc("GET /api/v1/members", s.authed(func(w http.ResponseWriter, r *http.Request, ctx context.Context, tx pgx.Tx, actor platform.Actor) (int, any, error) {
+		items, err := organization.Members(ctx, tx, actor)
+		return http.StatusOK, map[string]any{"items": items}, err
+	}))
 	mux.HandleFunc("GET /api/v1/notifications", s.authed(func(w http.ResponseWriter, r *http.Request, ctx context.Context, tx pgx.Tx, actor platform.Actor) (int, any, error) {
 		items, err := notifications.List(ctx, tx, actor)
 		return http.StatusOK, map[string]any{"items": items}, err
