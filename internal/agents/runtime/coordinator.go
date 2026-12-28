@@ -166,9 +166,9 @@ func childrenOf(invocations []contracts.AgentInvocation) []contracts.AgentInvoca
 	return invocations
 }
 
-// MaxDelegationDepth is the deepest an invocation can sit and still delegate:
-// depth 0 (root) and depth 1 may hand work on; an agent at depth 2 cannot.
-const MaxDelegationDepth = 2
+// MaxDelegationDepth is where delegation stops: the root (depth 0) may hand work
+// on, and the specialists it starts (depth 1) may not.
+const MaxDelegationDepth = 1
 
 func (e *Engine) invoke(ctx context.Context, run *contracts.Run, definition contracts.AgentDefinition, parent *string, depth int, input json.RawMessage, counters *budget) (contracts.AgentInvocation, error) {
 	now := e.clock()

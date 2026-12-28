@@ -178,7 +178,7 @@ func TestScheduledGitHubReviewGetsBoundRepositoryScope(t *testing.T) {
 	bao := login(t, app.URL, "bao.ai@nmc2.test")
 	path := "/api/v1/agent-automations"
 	request := map[string]any{"name": "Weekly repository report", "project_id": projectID, "github_binding_id": bindingID,
-		"agent_id": "github-repo-reviewer", "agent_version": "1.0.0", "input": map[string]string{"question": "Summarize the week"},
+		"agent_id": "github-repo-reviewer", "agent_version": "1.1.0", "input": map[string]string{"question": "Summarize the week"},
 		"limits":   map[string]any{"max_delegations": 1, "max_concurrent_agents": 1, "max_tool_calls": 10, "max_model_turns": 12, "max_tokens": 12000, "max_cost_usd": 2, "timeout_seconds": 120},
 		"schedule": map[string]any{"kind": "once", "run_at": time.Now().UTC().Add(time.Hour).Format(time.RFC3339)}}
 	missing := map[string]any{}

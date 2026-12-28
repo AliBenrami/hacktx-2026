@@ -79,11 +79,11 @@ func (s *Server) createGitHubRule(w http.ResponseWriter, r *http.Request, ctx co
 	err := s.DB.Admin(ctx, func(ctx context.Context, admin pgx.Tx) error {
 		return admin.QueryRow(ctx, `INSERT INTO app.github_agent_rules
 			(binding_id,agent_id,agent_version,event_name,action_name,instructions,created_by)
-			SELECT b.id,'github-repo-reviewer','1.0.0',$3,$4,$5,$6
+			SELECT b.id,$7,$8,$3,$4,$5,$6
 			FROM app.project_github_repositories b WHERE b.id=$1 AND b.project_id=$2 AND b.enabled
 			AND EXISTS (SELECT 1 FROM app.delivery_grants WHERE project_id=$2 AND user_id=$6 AND status='active')
 			RETURNING id::text`,
-			input.BindingID, projectID, input.EventName, input.ActionName, strings.TrimSpace(input.Instructions), actor.ID).Scan(&id)
+			input.BindingID, projectID, input.EventName, input.ActionName, strings.TrimSpace(input.Instructions), actor.ID, githubReviewer, githubReviewerVersion).Scan(&id)
 	})
 	if err == pgx.ErrNoRows {
 		return 0, nil, platform.Fail(http.StatusNotFound, "not_found", "Enabled repository binding not found")
@@ -93,6 +93,14 @@ func (s *Server) createGitHubRule(w http.ResponseWriter, r *http.Request, ctx co
 	}
 	return http.StatusCreated, map[string]string{"id": id}, nil
 }
+
+// The reviewer is the only agent that may run on a bound repository. Rules and
+// schedules saved with an older version run the current one, because a repository
+// scope is granted to this agent rather than to one release of it.
+const (
+	githubReviewer        = "github-repo-reviewer"
+	githubReviewerVersion = "1.1.0"
+)
 
 func (s *Server) setGitHubRuleStatus(w http.ResponseWriter, r *http.Request, ctx context.Context, tx pgx.Tx, actor platform.Actor) (int, any, error) {
 	if err := automationPermission(actor); err != nil {
