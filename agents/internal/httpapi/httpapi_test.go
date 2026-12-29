@@ -180,6 +180,7 @@ type holding struct {
 func (h holding) Approvals(string) []contracts.RunApproval {
 	return []contracts.RunApproval{{ID: "per_1", ToolID: "github.create_issue", Input: json.RawMessage(`{"title":"T"}`)}}
 }
+func (h holding) Cancel(context.Context, string) error { return nil }
 func (h holding) DecideApproval(_ context.Context, run, id, actor string, approve bool) error {
 	*h.decided = append(*h.decided, fmt.Sprint(run, id, actor, approve))
 	return nil
@@ -204,16 +205,16 @@ func TestRunsBelongToTheirOwner(t *testing.T) {
 		name                string
 		run                 contracts.Run
 		user, tenant, roles string
-		see, decide         int
+		see, decide, cancel int
 	}{
-		{"owner", run, "ada", "org", "ai_engineer", 200, 200},
-		{"colleague", run, "bob", "org", "ai_engineer,requester", 404, 404},
-		{"operator", run, "bob", "org", "operator", 200, 403},
-		{"administrator", run, "bob", "org", "administrator", 200, 200},
-		{"other company", run, "eve", "other", "administrator", 404, 404},
-		{"application worker", run, "", "", "", 200, 403},
-		{"old run, employee", legacy, "ada", "org", "ai_engineer", 404, 404},
-		{"old run, auditor", legacy, "bob", "org", "auditor", 200, 403},
+		{"owner", run, "ada", "org", "ai_engineer", 200, 200, 202},
+		{"colleague", run, "bob", "org", "ai_engineer,requester", 404, 404, 404},
+		{"operator", run, "bob", "org", "operator", 200, 403, 202},
+		{"administrator", run, "bob", "org", "administrator", 200, 200, 202},
+		{"other company", run, "eve", "other", "administrator", 404, 404, 404},
+		{"application worker", run, "", "", "", 200, 403, 202},
+		{"old run, employee", legacy, "ada", "org", "ai_engineer", 404, 404, 404},
+		{"old run, auditor", legacy, "bob", "org", "auditor", 200, 403, 403},
 	} {
 		for _, path := range []string{"/v1/agent-runs/run-1", "/v1/agent-runs/run-1/events"} {
 			if got := do(tc.run, "GET", path, "", tc.user, tc.tenant, tc.roles); got.Code != tc.see {
@@ -222,6 +223,9 @@ func TestRunsBelongToTheirOwner(t *testing.T) {
 		}
 		if got := do(tc.run, "POST", "/v1/agent-runs/run-1/approvals/per_1", `{"decision":"approve"}`, tc.user, tc.tenant, tc.roles); got.Code != tc.decide {
 			t.Errorf("%s decide = %d, want %d", tc.name, got.Code, tc.decide)
+		}
+		if got := do(tc.run, "POST", "/v1/agent-runs/run-1/cancel", "", tc.user, tc.tenant, tc.roles); got.Code != tc.cancel {
+			t.Errorf("%s cancel = %d, want %d", tc.name, got.Code, tc.cancel)
 		}
 	}
 	if len(decided) != 2 {

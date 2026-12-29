@@ -52,7 +52,8 @@ func (r *Runner) repository(ctx context.Context, tool string, args arguments) (a
 		args["ref"] = grant.Branch
 	}
 	delete(args, "base")
-	if tool == "list_pull_requests" || tool == "get_pull_request" {
+	switch tool {
+	case "list_pull_requests", "get_pull_request", "get_issue":
 		args["base"] = grant.Branch // only pull requests into the granted branch
 	}
 	delete(args, "scope")

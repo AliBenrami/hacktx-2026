@@ -388,3 +388,87 @@ func TestSpecialistsKeepTheirModel(t *testing.T) {
 		t.Fatalf("%v %v %v", model("", "a"), model("", "b"), model("x/run", "a"))
 	}
 }
+
+// A specialist launched after the last look at the run is still stopped.
+func TestStopReachesASpecialistLaunchedLate(t *testing.T) {
+	var mu sync.Mutex
+	var stopped []string
+	c, _ := team(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if id, ok := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/api/session/"), "/interrupt"); ok {
+			mu.Lock()
+			stopped = append(stopped, id)
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":[` + leadLaunch + `]}`))
+	}))
+	c.stopTeam(context.Background(), "ses-lead", nil)
+	if strings.Join(stopped, " ") != "ses-lead ses-child" {
+		t.Fatalf("stopped %v", stopped)
+	}
+}
+
+// A run that settles without its specialist's transcript has unchecked limits.
+func TestUnreadableSpecialistFailsTheRun(t *testing.T) {
+	backend := &teamBackend{decision: "once"}
+	c, mem := team(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/session/ses-child/message" {
+			http.Error(w, "{}", http.StatusInternalServerError)
+			return
+		}
+		backend.ServeHTTP(w, r)
+	}))
+	run, err := c.Start(toolpacks.WithOwner(context.Background(), "org:ada"), contracts.StartRunRequest{AgentID: "lead", AgentVersion: "2.0.0", Input: json.RawMessage(`{}`), Limits: openLimits()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done := waitRun(t, mem, run.ID); done.State != contracts.StateFailed || !strings.Contains(done.Error.Message, "could not be read") {
+		t.Fatalf("state=%s error=%v", done.State, done.Error)
+	}
+}
+
+func TestPickedModelHoldsForTheTeam(t *testing.T) {
+	child := childReport{}
+	child.session.Model.ProviderID, child.session.Model.ID = "x", "big"
+	seen := observation{children: map[string]childReport{"ses-child": child}}
+	if modelStop("", seen) != nil || modelStop("x/big", seen) != nil {
+		t.Fatal("stopped a run using the right model")
+	}
+	if stop := modelStop("x/small", seen); stop == nil || stop.Code != contracts.ErrAgentNotAllowed {
+		t.Fatalf("%v", stop)
+	}
+}
+
+// A cancel is accepted exactly when the run ends as cancelled, whenever it comes.
+func TestAcceptedCancelIsTheOutcome(t *testing.T) {
+	outcomes := map[contracts.State]int{}
+	for i := range 60 {
+		c, mem := team(t, &teamBackend{decision: "once"})
+		run, err := c.Start(toolpacks.WithOwner(context.Background(), "org:ada"), contracts.StartRunRequest{AgentID: "lead", AgentVersion: "2.0.0", Input: json.RawMessage(`{}`), Limits: openLimits()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Duration(i) * 500 * time.Microsecond)
+		accepted := c.Cancel(context.Background(), run.ID) == nil
+		done := waitRun(t, mem, run.ID)
+		if accepted != (done.State == contracts.StateCancelled) {
+			t.Fatalf("after %d: accepted=%v state=%s", i, accepted, done.State)
+		}
+		outcomes[done.State]++
+	}
+	if outcomes[contracts.StateCancelled] == 0 || outcomes[contracts.StateSucceeded] == 0 {
+		t.Fatalf("one side of the race never ran: %v", outcomes)
+	}
+}
+
+// A run that only answers does not depend on any tool server.
+func TestTextOnlyRunsSkipToolServers(t *testing.T) {
+	client, err := NewClient("http://127.0.0.1:1", "x", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if down, err := client.toolServers(context.Background(), "ses", map[string]bool{}); err != nil || down != nil {
+		t.Fatalf("%v %v", down, err)
+	}
+}

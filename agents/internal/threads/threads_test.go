@@ -246,3 +246,38 @@ func TestOnlyOperatorsReachTheMachine(t *testing.T) {
 		t.Fatalf("replies %s", got)
 	}
 }
+
+type startingBackend struct {
+	*fake
+	waiting chan struct{}
+	stopped chan error
+}
+
+func (b *startingBackend) Prompt(ctx context.Context, _, _ string) error {
+	close(b.waiting)
+	select {
+	case <-ctx.Done():
+	case <-time.After(3 * time.Second):
+	}
+	b.stopped <- ctx.Err()
+	return ctx.Err()
+}
+
+// Stop has to reach a turn whose prompt has not been sent yet.
+func TestStopReachesATurnThatIsStillStarting(t *testing.T) {
+	b := &startingBackend{fake: &fake{release: make(chan struct{})}, waiting: make(chan struct{}), stopped: make(chan error, 1)}
+	h := New(b, t.TempDir(), "", "a/b")
+	if rec := do(h, "POST", "/v1/threads", `{}`); rec.Code >= 300 {
+		t.Fatal(rec.Body)
+	}
+	if rec := do(h, "POST", "/v1/threads/ses_1/messages", `{"text":"hi"}`); rec.Code != http.StatusAccepted {
+		t.Fatal(rec.Body)
+	}
+	<-b.waiting
+	if rec := do(h, "POST", "/v1/threads/ses_1/interrupt", ``); rec.Code != http.StatusOK {
+		t.Fatal(rec.Body)
+	}
+	if err := <-b.stopped; err == nil {
+		t.Fatal("the turn kept going")
+	}
+}

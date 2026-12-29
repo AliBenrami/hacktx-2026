@@ -62,6 +62,8 @@ type inflightRun struct {
 	// answered are request ids already decided, which a slower read of
 	// OpenCode's list must not bring back.
 	answered map[string]bool
+	// model is the one a person picked for the whole run, if they did.
+	model string
 }
 
 func New(definitions []contracts.AgentDefinition, client *Client, store contracts.RunStore, events contracts.EventSink, workdir, defaultModel string, sources ...contracts.DefinitionSource) (*Coordinator, error) {
@@ -189,7 +191,13 @@ func (c *Coordinator) Start(ctx context.Context, req contracts.StartRunRequest) 
 	if team, err := teamOf(definition, defs); err == nil {
 		servers = serversFor(team)
 	}
-	go c.execute(run, definition, req.Limits, req, func(ctx context.Context) error {
+	// Registered before returning, so the run can be cancelled from the start.
+	runCtx, cancel := context.WithCancel(context.Background())
+	entry := &inflightRun{cancel: cancel, approvals: map[string]contracts.RunApproval{}, answered: map[string]bool{}, model: req.ModelID}
+	c.mu.Lock()
+	c.inflight[run.ID] = entry
+	c.mu.Unlock()
+	go c.execute(runCtx, entry, run, definition, req.Limits, req, func(ctx context.Context) error {
 		return c.begin(ctx, session.ID, prompt, servers)
 	})
 	return run, nil
@@ -199,13 +207,11 @@ func (c *Coordinator) Start(ctx context.Context, req contracts.StartRunRequest) 
 // them the run would answer as if its tools did not exist.
 func (c *Coordinator) begin(ctx context.Context, sessionID, prompt string, servers map[string]bool) error {
 	down, err := c.client.toolServers(ctx, sessionID, servers)
-	for _, name := range down {
-		if servers[name] {
-			return &contracts.RunError{Code: contracts.ErrInternal, Message: "the " + name + " server did not start, so this agent has no tools"}
-		}
+	if len(down) > 0 {
+		return &contracts.RunError{Code: contracts.ErrInternal, Message: "the " + down[0] + " server did not start, so this agent has no tools"}
 	}
 	if err == nil {
-		err = c.client.Prompt(ctx, sessionID, prompt)
+		err = c.client.send(ctx, sessionID, prompt, "", nil)
 	}
 	if err == nil {
 		return nil
@@ -214,7 +220,7 @@ func (c *Coordinator) begin(ctx context.Context, sessionID, prompt string, serve
 	// The prompt may have arrived even though its reply did not.
 	stop, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_ = c.client.Interrupt(stop, sessionID)
+	c.stopTeam(stop, sessionID, nil)
 	return &contracts.RunError{Code: contracts.ErrInternal, Message: "agent session could not start"}
 }
 
@@ -394,20 +400,10 @@ func fail(err error) *contracts.RunError {
 	return &contracts.RunError{Code: contracts.ErrInternal, Message: "agent session failed"}
 }
 
-func (c *Coordinator) execute(run contracts.Run, definition contracts.AgentDefinition, limits contracts.Limits, request contracts.StartRunRequest, begin func(context.Context) error) {
+func (c *Coordinator) execute(ctx context.Context, entry *inflightRun, run contracts.Run, definition contracts.AgentDefinition, limits contracts.Limits, request contracts.StartRunRequest, begin func(context.Context) error) {
 	// collect enforces the time limit, because time spent waiting for a
 	// person's approval does not count against it.
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	entry := &inflightRun{cancel: cancel, approvals: map[string]contracts.RunApproval{}, answered: map[string]bool{}}
-	c.mu.Lock()
-	c.inflight[run.ID] = entry
-	c.mu.Unlock()
-	defer func() {
-		c.mu.Lock()
-		delete(c.inflight, run.ID)
-		c.mu.Unlock()
-	}()
+	defer entry.cancel()
 	c.emit(run.ID, nil, "RUN_STARTED", map[string]any{"agent_id": definition.ID, "opencode_session_id": run.OpenCodeSessionID})
 	root := contracts.AgentInvocation{ID: id("inv-"), RunID: run.ID, AgentID: definition.ID, AgentVersion: definition.Version, Depth: 0, State: contracts.StateRunning, Input: run.Input}
 	start := now()
@@ -427,7 +423,9 @@ func (c *Coordinator) execute(run contracts.Run, definition contracts.AgentDefin
 	}
 	finish := now()
 	c.mu.Lock()
+	// The outcome is settled here. A later cancel is refused, not accepted and ignored.
 	cancelled := entry.cancelled
+	delete(c.inflight, run.ID)
 	c.mu.Unlock()
 	if cancelled {
 		runErr = &contracts.RunError{Code: contracts.ErrInternal, Message: "The run was cancelled"}
@@ -551,6 +549,20 @@ func limitStop(limits contracts.Limits, usage contracts.Usage, seen observation)
 	}
 	if calls > limits.MaxToolCalls {
 		return budgetError("tool-call limit exceeded")
+	}
+	return nil
+}
+
+// modelStop ends a run whose lead gave a specialist another model than the one
+// a person picked. OpenCode lets each subagent call name its own.
+func modelStop(picked string, seen observation) *contracts.RunError {
+	if picked == "" {
+		return nil
+	}
+	for _, child := range seen.children {
+		if used := child.session.Model; used.ID != "" && used.ProviderID+"/"+used.ID != picked {
+			return &contracts.RunError{Code: contracts.ErrAgentNotAllowed, Message: "a specialist was given " + used.ProviderID + "/" + used.ID + " although this run uses " + picked}
+		}
 	}
 	return nil
 }

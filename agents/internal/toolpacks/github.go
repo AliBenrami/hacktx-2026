@@ -137,16 +137,20 @@ func (r *Runner) github(ctx context.Context, cred Credential, tool string, a arg
 		}
 		u := fmt.Sprintf("%s/repos/%s/%s/issues/%d", r.GitHubAPI, esc(a.str("owner")), esc(a.str("repo")), a.number("number"))
 		var out struct {
-			Number int                     `json:"number"`
-			Title  string                  `json:"title"`
-			State  string                  `json:"state"`
-			Body   string                  `json:"body"`
-			URL    string                  `json:"html_url"`
-			User   struct{ Login string }  `json:"user"`
-			Labels []struct{ Name string } `json:"labels"`
+			Number      int                     `json:"number"`
+			Title       string                  `json:"title"`
+			State       string                  `json:"state"`
+			Body        string                  `json:"body"`
+			URL         string                  `json:"html_url"`
+			User        struct{ Login string }  `json:"user"`
+			Labels      []struct{ Name string } `json:"labels"`
+			PullRequest *struct{}               `json:"pull_request"`
 		}
 		if err := r.getJSON(ctx, u, tok, githubHeaders, &out); err != nil {
 			return nil, err
+		}
+		if out.PullRequest != nil && a.str("base") != "" {
+			return nil, fmt.Errorf("this number is a pull request; read it with get_pull_request")
 		}
 		body, cut := truncate(out.Body)
 		labels := make([]string, 0, len(out.Labels))

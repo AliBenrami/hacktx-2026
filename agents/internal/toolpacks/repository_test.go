@@ -19,6 +19,10 @@ func TestScopedPullRequestsStayOnTheGrantedBranch(t *testing.T) {
 			_, _ = w.Write([]byte(`[]`))
 		case strings.HasSuffix(r.URL.Path, "/pulls/1"):
 			_, _ = w.Write([]byte(`{"number":1,"base":{"ref":"main"}}`))
+		case strings.HasSuffix(r.URL.Path, "/issues/3"):
+			_, _ = w.Write([]byte(`{"number":3,"title":"a real issue"}`))
+		case strings.HasSuffix(r.URL.Path, "/issues/2"):
+			_, _ = w.Write([]byte(`{"number":2,"title":"secret","pull_request":{}}`))
 		default:
 			_, _ = w.Write([]byte(`{"number":2,"base":{"ref":"secret"}}`))
 		}
@@ -38,6 +42,12 @@ func TestScopedPullRequestsStayOnTheGrantedBranch(t *testing.T) {
 		if strings.HasSuffix(uri, "/files?per_page=100") {
 			t.Fatal("fetched the diff before checking the branch")
 		}
+	}
+	if _, err := call(t, r, "repo", "get_issue", `{`+scope+`,"number":2}`); err == nil {
+		t.Fatal("read a pull request as an issue")
+	}
+	if _, err := call(t, r, "repo", "get_issue", `{`+scope+`,"number":3}`); err != nil {
+		t.Fatal(err)
 	}
 	asked = nil
 	if _, err := call(t, r, "repo", "list_pull_requests", `{`+scope+`}`); err != nil || !strings.Contains(strings.Join(asked, " "), "base=main") {

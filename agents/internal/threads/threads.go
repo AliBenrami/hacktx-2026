@@ -640,6 +640,12 @@ func (h *Handler) interrupt(w http.ResponseWriter, r *http.Request, id string) {
 			return
 		}
 	}
+	// The turn may still be waiting to send its prompt, which OpenCode cannot stop.
+	h.mu.Lock()
+	if cancel, ok := h.busy[id]; ok {
+		cancel()
+	}
+	h.mu.Unlock()
 	if err := h.backend.Interrupt(r.Context(), id); err != nil {
 		fail(w, http.StatusBadGateway, contracts.ErrInternal, "could not stop the thread")
 		return

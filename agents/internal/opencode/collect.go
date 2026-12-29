@@ -62,6 +62,23 @@ func (c *Coordinator) observe(ctx context.Context, sessionID string, children bo
 	return seen, nil
 }
 
+// stopTeam interrupts the lead, then every specialist it launched. Specialists
+// run in their own sessions, and one may have started after the last look, so
+// the list is read again once the lead can no longer add to it.
+func (c *Coordinator) stopTeam(ctx context.Context, sessionID string, known []string) {
+	_ = c.client.Interrupt(ctx, sessionID)
+	if messages, err := c.client.Messages(ctx, sessionID); err == nil {
+		for _, id := range childSessions(messages) {
+			if !listed(known, id) {
+				known = append(known, id)
+			}
+		}
+	}
+	for _, id := range known {
+		_ = c.client.Interrupt(ctx, id)
+	}
+}
+
 func childSessions(messages []Message) []string {
 	var ids []string
 	for _, message := range messages {
@@ -118,7 +135,7 @@ func (c *Coordinator) collect(ctx context.Context, run contracts.Run, definition
 	defer ticker.Stop()
 
 	var stop *contracts.RunError
-	var waitErr error
+	var waitErr, readErr error
 	var active, held time.Duration
 	last := time.Now()
 	idle := false
@@ -159,6 +176,7 @@ wait:
 		seen, err := c.observe(ctx, run.OpenCodeSessionID, full)
 		if err != nil {
 			if unreadable++; idle && unreadable >= 5 {
+				readErr = err
 				break wait
 			}
 			continue
@@ -166,6 +184,9 @@ wait:
 		unreadable = 0
 		known = childSessions(seen.messages)
 		if stop = limitStop(limits, c.usageWith(seen), seen); stop != nil {
+			break wait
+		}
+		if stop = modelStop(entry.model, seen); stop != nil {
 			break wait
 		}
 		if idle && settled(seen.messages) {
@@ -180,17 +201,17 @@ wait:
 
 	readCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if stop != nil || waitErr != nil {
-		// Specialists run in their own sessions, so stopping the lead alone
-		// would leave them working.
-		for _, id := range append([]string{run.OpenCodeSessionID}, known...) {
-			_ = c.client.Interrupt(readCtx, id)
-		}
+	if stop != nil || waitErr != nil || readErr != nil {
+		c.stopTeam(readCtx, run.OpenCodeSessionID, known)
 	}
 	if waitErr != nil && stop == nil {
 		return nil, contracts.Usage{}, nil, nil, waitErr
 	}
 	seen, err := c.observe(readCtx, run.OpenCodeSessionID, true)
+	for try := 0; try < 5 && stop == nil && err == nil && len(seen.children) < len(childSessions(seen.messages)); try++ {
+		time.Sleep(budgetPollInterval)
+		seen, err = c.observe(readCtx, run.OpenCodeSessionID, true)
+	}
 	if err != nil {
 		if stop != nil {
 			return nil, usageFrom(seen.session), nil, nil, stop
@@ -206,7 +227,12 @@ wait:
 	}
 	if stop == nil && mapErr == nil {
 		// The last calls may have come after the last look at the specialists.
-		stop = limitStop(limits, usage, seen)
+		if stop = limitStop(limits, usage, seen); stop == nil {
+			stop = modelStop(entry.model, seen)
+		}
+		if stop == nil && len(seen.children) < len(childSessions(seen.messages)) {
+			stop = &contracts.RunError{Code: contracts.ErrInternal, Message: "a specialist's work could not be read, so the run's limits could not be checked"}
+		}
 	}
 	if stop != nil {
 		return output, usage, invocations, tools, stop
@@ -254,7 +280,7 @@ func (c *Coordinator) waitingForApproval(entry *inflightRun) bool {
 func (c *Coordinator) clearApprovals(entry *inflightRun) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	entry.approvals = map[string]contracts.RunApproval{}
+	entry.approvals = nil
 }
 
 // trackApprovals mirrors the tool calls OpenCode is holding for a decision.
@@ -337,7 +363,9 @@ func (c *Coordinator) DecideApproval(ctx context.Context, runID, approvalID, act
 		log.Printf("NMC3 run %s approval reply failed: %v", runID, err)
 		c.mu.Lock()
 		delete(entry.answered, approvalID)
-		entry.approvals[approvalID] = item
+		if entry.approvals != nil { // nil once the run is finishing
+			entry.approvals[approvalID] = item
+		}
 		c.mu.Unlock()
 		return &contracts.RunError{Code: contracts.ErrInternal, Message: "the decision could not be delivered; try again"}
 	}

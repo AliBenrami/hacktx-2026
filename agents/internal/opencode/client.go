@@ -265,6 +265,11 @@ func (c *Client) PromptWithDisplayText(ctx context.Context, sessionID, text, dis
 	if _, err := c.toolServers(ctx, sessionID, nil); err != nil {
 		return err
 	}
+	return c.send(ctx, sessionID, text, displayText, files)
+}
+
+// send delivers a prompt without checking the tool servers.
+func (c *Client) send(ctx context.Context, sessionID, text, displayText string, files []FileAttachment) error {
 	var metadata map[string]string
 	if displayText != "" {
 		metadata = map[string]string{"nmc3_display_text": displayText}
@@ -288,7 +293,11 @@ var (
 // background and answers without their tools until they are up, so the first
 // prompt after a restart would otherwise run with none. The list is empty until
 // OpenCode has read the directory's configuration, which always names servers.
+// Only the needed servers count; nil means all of them.
 func (c *Client) toolServers(ctx context.Context, sessionID string, needed map[string]bool) (down []string, err error) {
+	if needed != nil && len(needed) == 0 {
+		return nil, nil
+	}
 	session, err := c.GetSession(ctx, sessionID)
 	if err != nil {
 		return nil, err
@@ -313,6 +322,9 @@ func (c *Client) toolServers(ctx context.Context, sessionID string, needed map[s
 		known := map[string]bool{}
 		for _, server := range out.Data {
 			known[server.Name] = true
+			if needed != nil && !needed[server.Name] {
+				continue
+			}
 			switch server.Status.Status {
 			case "connected":
 			case "pending":
@@ -335,6 +347,13 @@ func (c *Client) toolServers(ctx context.Context, sessionID string, needed map[s
 	}
 }
 
+// FileChange is one file of an edit awaiting a decision.
+type FileChange struct {
+	File   string `json:"file"`
+	Patch  string `json:"patch"`
+	Status string `json:"status,omitempty"`
+}
+
 type PermissionRequest struct {
 	ID        string   `json:"id"`
 	Action    string   `json:"action"`
@@ -342,6 +361,8 @@ type PermissionRequest struct {
 	// Metadata.Input is the exact tool input awaiting a decision.
 	Metadata struct {
 		Input json.RawMessage `json:"input,omitempty"`
+		// Files are the proposed changes when the request is a file edit.
+		Files []FileChange `json:"files,omitempty"`
 	} `json:"metadata"`
 }
 

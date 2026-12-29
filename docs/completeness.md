@@ -23,7 +23,7 @@ Both databases use a schema named `nmc3` with different `runs` tables. Pointing 
 
 **Requests.** Ada (`requester`) asks, Bao (`ai_engineer`) triages, specifies and builds, Cam (`release_approver`) approves and publishes. Each person sees only the actions their role allows, and nobody can approve their own specification. "Build this agent" opens the builder with the specification filled in. A material edit withdraws earlier approvals and checks. `TestEmployeeJourney` in `internal/productapi/flow_test.go` proves the state machine.
 
-**Automations and threads.** Schedules start published agents through the same private endpoint as manual runs. In threads, shell commands and edits are limited to administrators and operators, and ask each time.
+**Automations and threads.** Schedules start published agents through the same private endpoint as manual runs. A start that OpenCode refuses is retried; a run that fails after it started is not. In threads, shell commands and edits are limited to administrators and operators, and ask each time.
 
 The local password is `local-demo-pass`. `team_lead`, `hardware_owner`, `security_reviewer`, `budget_owner`, `operator` and `auditor` exist in the schema and nobody is seeded into them.
 
