@@ -54,6 +54,7 @@ jobs:
       - name: Apply the agent migrations twice
         run: |
           createdb nmc3_agent_test
+          psql -q -v ON_ERROR_STOP=1 -d nmc3_agent_test -c 'CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN;'
           for pass in 1 2; do
             for file in db/migrations/*.sql; do
               psql -q -v ON_ERROR_STOP=1 -d nmc3_agent_test -f "$file"
