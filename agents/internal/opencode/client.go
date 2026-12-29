@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -150,6 +151,9 @@ type Session struct {
 		ID         string `json:"id"`
 		ProviderID string `json:"providerID"`
 	} `json:"model"`
+	Location struct {
+		Directory string `json:"directory"`
+	} `json:"location"`
 	Outcome string  `json:"outcome"`
 	Cost    float64 `json:"cost"`
 	Tokens  struct {
@@ -258,6 +262,9 @@ func (c *Client) PromptWithFiles(ctx context.Context, sessionID, text string, fi
 // PromptWithDisplayText keeps server-side attachment context available to the
 // model while preserving the user's original message for transcript display.
 func (c *Client) PromptWithDisplayText(ctx context.Context, sessionID, text, displayText string, files []FileAttachment) error {
+	if _, err := c.toolServers(ctx, sessionID, nil); err != nil {
+		return err
+	}
 	var metadata map[string]string
 	if displayText != "" {
 		metadata = map[string]string{"nmc3_display_text": displayText}
@@ -267,6 +274,65 @@ func (c *Client) PromptWithDisplayText(ctx context.Context, sessionID, text, dis
 		Files    []FileAttachment  `json:"files,omitempty"`
 		Metadata map[string]string `json:"metadata,omitempty"`
 	}{Text: text, Files: files, Metadata: metadata}, nil)
+}
+
+var (
+	toolServerPoll = 200 * time.Millisecond
+	// toolServerWait is longer than the startup limit in opencode.jsonc, after
+	// which OpenCode itself reports the server as failed.
+	toolServerWait = 90 * time.Second
+)
+
+// toolServers waits until none of the session's tool servers is still starting
+// and names the ones that did not connect. OpenCode starts them in the
+// background and answers without their tools until they are up, so the first
+// prompt after a restart would otherwise run with none. The list is empty until
+// OpenCode has read the directory's configuration, which always names servers.
+func (c *Client) toolServers(ctx context.Context, sessionID string, needed map[string]bool) (down []string, err error) {
+	session, err := c.GetSession(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, toolServerWait)
+	defer cancel()
+	path := "/api/mcp?" + url.Values{"location[directory]": {session.Location.Directory}}.Encode()
+	for {
+		var out struct {
+			Data []struct {
+				Name   string `json:"name"`
+				Status struct {
+					Status string `json:"status"`
+				} `json:"status"`
+			} `json:"data"`
+		}
+		if err := c.call(ctx, http.MethodGet, path, nil, &out); err != nil {
+			return nil, err
+		}
+		starting := len(out.Data) == 0
+		down = nil
+		known := map[string]bool{}
+		for _, server := range out.Data {
+			known[server.Name] = true
+			switch server.Status.Status {
+			case "connected":
+			case "pending":
+				starting = true
+			default:
+				down = append(down, server.Name)
+			}
+		}
+		for name := range needed {
+			starting = starting || !known[name]
+		}
+		if !starting {
+			return down, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(toolServerPoll):
+		}
+	}
 }
 
 type PermissionRequest struct {

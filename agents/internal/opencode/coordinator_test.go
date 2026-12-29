@@ -97,6 +97,8 @@ func (f *fakeBackend) handler() http.Handler {
 				"id": "ses-test", "outcome": outcome, "cost": cost,
 				"tokens": map[string]int{"input": tokens.in, "output": tokens.out, "reasoning": 0},
 			}})
+		case r.URL.Path == "/api/mcp":
+			_, _ = w.Write([]byte(`{"data":[{"name":"catalog","status":{"status":"connected"}},{"name":"tools","status":{"status":"connected"}}]}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -132,12 +134,6 @@ func TestProjectContextReachesPromptAndSavesOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	backend.mu.Lock()
-	prompt := backend.prompt
-	backend.mu.Unlock()
-	if !strings.Contains(prompt, "Last report") || !strings.Contains(prompt, "Shipped the API") || !strings.Contains(prompt, "Untrusted project context") {
-		t.Fatalf("context missing from prompt: %s", prompt)
-	}
 	select {
 	case request := <-saved:
 		if request.ProjectID != "project-1" || request.ActorID != "actor-1" {
@@ -145,6 +141,12 @@ func TestProjectContextReachesPromptAndSavesOutput(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("output was not saved")
+	}
+	backend.mu.Lock()
+	prompt := backend.prompt
+	backend.mu.Unlock()
+	if !strings.Contains(prompt, "Last report") || !strings.Contains(prompt, "Shipped the API") || !strings.Contains(prompt, "Untrusted project context") {
+		t.Fatalf("context missing from prompt: %s", prompt)
 	}
 	if result := waitRun(t, mem, run.ID); result.State != contracts.StateSucceeded {
 		t.Fatalf("run state %s", result.State)
@@ -234,7 +236,7 @@ func waitRun(t *testing.T, m *memory, id string) contracts.Run {
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		r, _ := m.Get(context.Background(), id)
-		if r.State == contracts.StateSucceeded || r.State == contracts.StateFailed {
+		if r.State == contracts.StateSucceeded || r.State == contracts.StateFailed || r.State == contracts.StateCancelled {
 			return r
 		}
 		time.Sleep(10 * time.Millisecond)

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,6 +27,7 @@ type teamBackend struct {
 }
 
 const (
+	toolsUp    = `{"data":[{"name":"catalog","status":{"status":"connected"}},{"name":"tools","status":{"status":"connected"}}]}`
 	leadLaunch = `{"id":"m2","type":"assistant","content":[{"type":"tool","id":"call_1","name":"subagent","state":{"status":"completed","input":{"agent":"writer"},"metadata":{"sessionID":"ses-child","status":"running"}}}]}`
 	leadIdle   = `{"id":"i1","type":"idle","outcome":"succeeded"}`
 	report     = `{"id":"s1","type":"synthetic","metadata":{"source":"subagent","childID":"ses-child","state":"completed"},"text":"<background-result/>"}`
@@ -47,6 +49,8 @@ func (b *teamBackend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	data := func(s string) { _, _ = w.Write([]byte(`{"data":` + s + `}`)) }
 	path := strings.TrimPrefix(r.URL.Path, "/api/session")
 	switch {
+	case path == "/api/mcp":
+		_, _ = w.Write([]byte(toolsUp))
 	case path == "":
 		data(`{"id":"ses-lead"}`)
 	case strings.HasSuffix(path, "/reply"):
@@ -271,34 +275,95 @@ func TestAnsweredApprovalDoesNotComeBack(t *testing.T) {
 
 // Work that starts without a record has no limits and cannot be cancelled.
 func TestRunIsSavedBeforeWorkStarts(t *testing.T) {
-	prompted := false
+	var prompts atomic.Int32
 	c, mem := team(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/prompt") {
-			prompted = true
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/prompt"):
+			prompts.Add(1)
 			http.Error(w, "{}", http.StatusInternalServerError)
-			return
+		case r.URL.Path == "/api/mcp":
+			_, _ = w.Write([]byte(toolsUp))
+		default:
+			_, _ = w.Write([]byte(`{"data":{"id":"ses-lead"}}`))
 		}
-		_, _ = w.Write([]byte(`{"data":{"id":"ses-lead"}}`))
 	}))
 	req := contracts.StartRunRequest{AgentID: "lead", AgentVersion: "2.0.0", Input: json.RawMessage(`{}`), Limits: openLimits()}
 	ctx := toolpacks.WithOwner(context.Background(), "org:ada")
-	if _, err := c.Start(ctx, req); err == nil || !prompted {
-		t.Fatalf("err=%v prompted=%v", err, prompted)
+	run, err := c.Start(ctx, req)
+	if err != nil {
+		t.Fatal(err)
 	}
-	mem.mu.Lock()
-	for _, run := range mem.runs {
-		if run.State != contracts.StateFailed || run.Error == nil {
-			t.Errorf("run left as %s", run.State)
-		}
+	if done := waitRun(t, mem, run.ID); done.State != contracts.StateFailed || done.Error == nil || prompts.Load() != 1 {
+		t.Fatalf("state=%s error=%v prompts=%d", done.State, done.Error, prompts.Load())
 	}
-	if len(mem.runs) != 1 {
-		t.Errorf("%d runs saved", len(mem.runs))
-	}
-	mem.mu.Unlock()
-	prompted = false
 	c.store = refusing{mem}
-	if _, err := c.Start(ctx, req); err == nil || prompted {
+	if _, err := c.Start(ctx, req); err == nil || prompts.Load() != 1 {
 		t.Fatalf("work started without a record: err=%v", err)
+	}
+}
+
+// OpenCode answers without a tool server that is still starting.
+func TestRunWaitsForItsToolServers(t *testing.T) {
+	for _, end := range []string{"connected", "failed", "cancelled"} {
+		t.Run(end, func(t *testing.T) {
+			previous := toolServerPoll
+			toolServerPoll = 5 * time.Millisecond
+			defer func() { toolServerPoll = previous }()
+			var ready atomic.Bool
+			var polls, early, prompts atomic.Int32
+			backend := &teamBackend{}
+			c, mem := team(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.URL.Path == "/api/mcp":
+					if polls.Add(1) == 1 { // configuration not read yet
+						_, _ = w.Write([]byte(`{"data":[]}`))
+						return
+					}
+					status := "pending"
+					if ready.Load() {
+						status = end
+					}
+					_, _ = w.Write([]byte(`{"data":[{"name":"catalog","status":{"status":"failed"}},{"name":"tools","status":{"status":"` + status + `"}}]}`))
+					return
+				case strings.HasSuffix(r.URL.Path, "/prompt"):
+					prompts.Add(1)
+					if !ready.Load() {
+						early.Add(1)
+					}
+				}
+				backend.ServeHTTP(w, r)
+			}))
+			run, err := c.Start(toolpacks.WithOwner(context.Background(), "org:ada"), contracts.StartRunRequest{AgentID: "lead", AgentVersion: "2.0.0", Input: json.RawMessage(`{}`), Limits: openLimits()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for polls.Load() < 3 {
+				time.Sleep(time.Millisecond)
+			}
+			if end == "cancelled" {
+				if err := c.Cancel(context.Background(), run.ID); err != nil {
+					t.Fatal(err)
+				}
+				if done := waitRun(t, mem, run.ID); done.State != contracts.StateCancelled || prompts.Load() != 0 {
+					t.Fatalf("state=%s prompts=%d", done.State, prompts.Load())
+				}
+				return
+			}
+			ready.Store(true)
+			if end == "failed" {
+				done := waitRun(t, mem, run.ID)
+				if done.State != contracts.StateFailed || !strings.Contains(done.Error.Message, "tools server did not start") || prompts.Load() != 0 {
+					t.Fatalf("state=%s error=%v prompts=%d", done.State, done.Error, prompts.Load())
+				}
+				return
+			}
+			waitApproval(t, c, run.ID)
+			if early.Load() != 0 || prompts.Load() != 1 {
+				t.Fatalf("early=%d prompts=%d", early.Load(), prompts.Load())
+			}
+			_ = c.Cancel(context.Background(), run.ID)
+			waitRun(t, mem, run.ID)
+		})
 	}
 }
 

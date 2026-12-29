@@ -185,14 +185,52 @@ func (c *Coordinator) Start(ctx context.Context, req contracts.StartRunRequest) 
 	if err := c.store.Create(ctx, run); err != nil {
 		return contracts.Run{}, err
 	}
-	if err := c.client.Prompt(ctx, session.ID, prompt); err != nil {
-		log.Printf("NMC3 OpenCode Prompt failed: %v", err)
-		run.State, run.Error = contracts.StateFailed, &contracts.RunError{Code: contracts.ErrInternal, Message: "agent session could not start"}
-		c.persist(run)
-		return contracts.Run{}, &contracts.RunError{Code: contracts.ErrInternal, Message: "agent session could not start"}
+	servers := map[string]bool{}
+	if team, err := teamOf(definition, defs); err == nil {
+		servers = serversFor(team)
 	}
-	go c.execute(run, definition, req.Limits, req)
+	go c.execute(run, definition, req.Limits, req, func(ctx context.Context) error {
+		return c.begin(ctx, session.ID, prompt, servers)
+	})
 	return run, nil
+}
+
+// begin sends the prompt once the tool servers the team uses are up. Without
+// them the run would answer as if its tools did not exist.
+func (c *Coordinator) begin(ctx context.Context, sessionID, prompt string, servers map[string]bool) error {
+	down, err := c.client.toolServers(ctx, sessionID, servers)
+	for _, name := range down {
+		if servers[name] {
+			return &contracts.RunError{Code: contracts.ErrInternal, Message: "the " + name + " server did not start, so this agent has no tools"}
+		}
+	}
+	if err == nil {
+		err = c.client.Prompt(ctx, sessionID, prompt)
+	}
+	if err == nil {
+		return nil
+	}
+	log.Printf("NMC3 OpenCode Prompt failed: %v", err)
+	// The prompt may have arrived even though its reply did not.
+	stop, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = c.client.Interrupt(stop, sessionID)
+	return &contracts.RunError{Code: contracts.ErrInternal, Message: "agent session could not start"}
+}
+
+// serversFor names the opencode.jsonc tool servers a team calls.
+func serversFor(team []contracts.AgentDefinition) map[string]bool {
+	servers := map[string]bool{}
+	for _, def := range team {
+		for _, tool := range def.AllowedTools {
+			if tool == "catalog.search" {
+				servers["catalog"] = true
+			} else if _, ok := toolpacks.OpenCodeNameFor(tool); ok {
+				servers["tools"] = true
+			}
+		}
+	}
+	return servers
 }
 
 func (c *Coordinator) checkConnections(ctx context.Context, definition contracts.AgentDefinition, defs map[string]contracts.AgentDefinition) error {
@@ -356,7 +394,7 @@ func fail(err error) *contracts.RunError {
 	return &contracts.RunError{Code: contracts.ErrInternal, Message: "agent session failed"}
 }
 
-func (c *Coordinator) execute(run contracts.Run, definition contracts.AgentDefinition, limits contracts.Limits, request contracts.StartRunRequest) {
+func (c *Coordinator) execute(run contracts.Run, definition contracts.AgentDefinition, limits contracts.Limits, request contracts.StartRunRequest, begin func(context.Context) error) {
 	// collect enforces the time limit, because time spent waiting for a
 	// person's approval does not count against it.
 	ctx, cancel := context.WithCancel(context.Background())
@@ -379,7 +417,14 @@ func (c *Coordinator) execute(run contracts.Run, definition contracts.AgentDefin
 	c.emit(run.ID, &root.ID, "AGENT_STARTED", map[string]any{"depth": 0})
 	c.emit(run.ID, &root.ID, "MODEL_STARTED", nil)
 
-	output, usage, invocations, tools, runErr := c.collect(ctx, run, definition, &root, limits, entry)
+	var output json.RawMessage
+	var usage contracts.Usage
+	var invocations []contracts.AgentInvocation
+	var tools []contracts.ToolInvocation
+	runErr := begin(ctx)
+	if runErr == nil {
+		output, usage, invocations, tools, runErr = c.collect(ctx, run, definition, &root, limits, entry)
+	}
 	finish := now()
 	c.mu.Lock()
 	cancelled := entry.cancelled
