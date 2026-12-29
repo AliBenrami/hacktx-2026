@@ -4,9 +4,5 @@
 .item p { color: var(--ink-2); font-size: 13px; max-width: 240px; }
 .what { min-width: 0; flex: 1; }
 .what b { color: var(--ink); font-weight: 500; }
-.what dl { margin: 10px 0 0; display: grid; gap: 8px; max-height: 320px; overflow-y: auto; }
-.what dl div { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 12px; }
-.what dt { color: var(--ink-3); font: 400 12px/1.6 var(--mono); }
-.what dd { margin: 0; color: var(--ink); font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .actions { display: flex; gap: 8px; flex-shrink: 0; }
-@media (max-width: 720px) { .item { flex-direction: column; } .what dl div { grid-template-columns: 1fr; gap: 2px; } }
+@media (max-width: 720px) { .item { flex-direction: column; } }

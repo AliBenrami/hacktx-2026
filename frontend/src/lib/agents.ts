@@ -94,6 +94,11 @@ export const startable = (a: AgentDef) => inputFields(a).length > 0 && !a.tools.
  * Agents known to the service. Published definitions carry the full spec; when
  * the definitions API is not mounted, only the roster (id, version, name) exists.
  */
+const published = new Map<string, AgentDef>();
+
+/** One exact published version, which may be older than the one in the roster. */
+export const agentAt = (id: string, version: string) => published.get(`${id}@${version}`);
+
 export async function loadAgents(): Promise<AgentDef[]> {
   const headers = new Headers();
   const token = readToken();
@@ -101,8 +106,10 @@ export async function loadAgents(): Promise<AgentDef[]> {
   const res = await fetch("/agent-api/definitions", { cache: "no-store", headers });
   if (res.ok) {
     const body = (await res.json()) as { definitions?: WireDefinition[] };
-    const published = (body.definitions ?? []).filter((d) => d.state === "published" || d.state === undefined);
-    const latest = latestVersions(published);
+    const versions = (body.definitions ?? []).filter((d) => d.state === "published" || d.state === undefined);
+    const latest = latestVersions(versions);
+    published.clear();
+    for (const d of versions) published.set(`${d.spec.id}@${d.spec.version}`, fromSpec(d.spec, d.state ?? "published"));
     if (latest.length) return latest.map((d) => fromSpec(d.spec, d.state ?? "published"));
   }
   if (res.status === 401) throw new AgentRequestError("Session expired", 401);

@@ -186,8 +186,12 @@ function stagesIn(instructions: string, delegates: AgentDef[]): AgentDef[][] {
   return groups.flat().length === delegates.length ? groups : delegates.map((a) => [a]);
 }
 
-/** Turn an existing agent definition into a flow so it can be edited visually. */
-export function flowFromAgent(def: AgentDef, agentById: (id: string) => AgentDef | undefined): Flow {
+/**
+ * Turn an existing agent definition into a flow so it can be edited visually.
+ * A team runs its specialists at the lead's version, so those are the ones to
+ * edit; `latest` only decides which version number is free.
+ */
+export function flowFromAgent(def: AgentDef, latest: (id: string) => AgentDef | undefined, at: (id: string, version: string) => AgentDef | undefined): Flow {
   const flow = blankFlow();
   flow.name = def.name;
   const make = (a: AgentDef) => {
@@ -197,11 +201,11 @@ export function flowFromAgent(def: AgentDef, agentById: (id: string) => AgentDef
     flow.nodes.push(n);
     return n.id;
   };
-  const delegates = def.delegates.map(agentById).filter((a): a is AgentDef => !!a);
+  const delegates = def.delegates.map((id) => at(id, def.version) ?? latest(id)).filter((a): a is AgentDef => !!a);
   // An agent that delegates is edited as its steps; anything else is one step.
   const team = def.kind === "orchestrator" && delegates.length > 0;
   // Published versions are immutable, so editing starts from the next one.
-  flow.version = bump(newest([def, ...(team ? delegates : [])].map((a) => a.version)));
+  flow.version = bump(newest([def, ...(team ? def.delegates.map(latest).filter((a): a is AgentDef => !!a) : [])].map((a) => a.version)));
   if (team) {
     flow.goal = goalOf(def.instructions);
     flow.source = sourceOf(def);

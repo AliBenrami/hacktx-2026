@@ -10,3 +10,8 @@ const runRoles = new Set(["ai_engineer", "operator", "administrator", "analyst"]
 export function canStartRuns(roles?: string[]) {
   return roles?.some((role) => runRoles.has(role)) ?? false;
 }
+
+/** Mirrors Create in internal/requests. */
+export function canRequest(roles?: string[]) {
+  return roles?.some((role) => role === "requester" || role === "administrator") ?? false;
+}

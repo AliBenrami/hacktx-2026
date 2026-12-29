@@ -3,13 +3,16 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { FormEvent, useEffect, useState } from "react";
+import { useEmployee } from "@/components/shell/ConsoleGate";
 import PageHeader from "@/components/shell/PageHeader";
+import { canRequest } from "@/lib/permissions";
 import { loadMembers, stateLabel, stateTone, type Member, type RequestRow } from "@/lib/requests";
 import { nmc } from "@/product/nmc3/client";
 import s from "./requests.module.css";
 
 export default function RequestsPage() {
   const router = useRouter();
+  const asks = canRequest(useEmployee()?.roles);
   const [items, setItems] = useState<RequestRow[] | null>(null);
   const [members, setMembers] = useState<Member[]>([]);
   const [title, setTitle] = useState("");
@@ -39,10 +42,10 @@ export default function RequestsPage() {
     <>
       <PageHeader title="Requests" sub="Ask for an agent. Someone else builds it, and a second person approves it before anyone uses it." />
       {error && <p className={s.error} role="alert">{error}</p>}
-      <div className={s.layout}>
+      <div className={asks ? s.layout : undefined}>
         <section className="card">
           <div className="ch"><h2>All requests</h2><span className="n">{items?.length || ""}</span></div>
-          {items?.length === 0 && <p className={s.empty}>No requests yet. Describe the first one.</p>}
+          {items?.length === 0 && <p className={s.empty}>No requests yet.{asks && " Describe the first one."}</p>}
           <div className="rows">
             {items?.map((r) => (
               <Link key={r.id} href={`/requests/${r.id}`} className={s.row}>
@@ -52,7 +55,7 @@ export default function RequestsPage() {
             ))}
           </div>
         </section>
-        <section className="card">
+        {asks && <section className="card">
           <div className="ch"><h2>New request</h2></div>
           <form className={s.form} onSubmit={(e) => void create(e)}>
             <label>What do you need?
@@ -63,7 +66,7 @@ export default function RequestsPage() {
             </label>
             <button className="btn solid" type="submit" disabled={busy}>Save draft</button>
           </form>
-        </section>
+        </section>}
       </div>
     </>
   );

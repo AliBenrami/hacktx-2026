@@ -4,6 +4,7 @@ import { useState } from "react";
 import { agentApi, type RunApproval } from "@/lib/api";
 import { useStore } from "@/lib/store";
 import type { RunPlan } from "@/lib/types";
+import ToolInput from "./ToolInput";
 import s from "./RunApprovals.module.css";
 
 /**
@@ -37,9 +38,7 @@ export default function RunApprovals({ plan }: { plan: RunPlan }) {
         <div key={a.id} className={s.item}>
           <div className={s.what}>
             <b>{agentById(a.agent_id)?.name ?? a.agent_id} wants to use <span className="mono">{a.tool_id}</span></b>
-            <dl>
-              {fields(a.input).map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}
-            </dl>
+            <ToolInput input={a.input} />
           </div>
           {plan.canDecide ? (
             <div className={s.actions}>
@@ -51,10 +50,4 @@ export default function RunApprovals({ plan }: { plan: RunPlan }) {
       ))}
     </section>
   );
-}
-
-function fields(input: unknown): [string, string][] {
-  const show = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v, null, 2));
-  if (input && typeof input === "object" && !Array.isArray(input)) return Object.entries(input).map(([k, v]) => [k.replace(/_/g, " "), show(v)]);
-  return input === undefined || input === null ? [["input", "The service did not report the input. Reject this call if you are unsure."]] : [["input", show(input)]];
 }

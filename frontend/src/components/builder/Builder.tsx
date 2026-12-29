@@ -15,6 +15,7 @@ import {
   problems, sizeOf, stagesOf, templates, toSpecs, uid,
   type Flow, type FlowNode, type PresetId,
 } from "@/lib/builder";
+import { agentAt } from "@/lib/agents";
 import { flowFromRequest } from "@/lib/requests";
 import s from "./Builder.module.css";
 
@@ -55,11 +56,13 @@ export default function Builder() {
 
   // Load: ?from=<agent id> opens an existing agent once the roster has it, otherwise resume the last draft.
   const fromId = useRef<string | null>(null);
+  const fromRequest = useRef(false);
   useEffect(() => {
     const query = new URLSearchParams(window.location.search);
     fromId.current = query.get("from");
     const request = query.get("request");
     if (request) {
+      fromRequest.current = true;
       flowFromRequest(request)
         .then((next) => { setFlow(next); setSel({ kind: "node", id: next.nodes.find((n) => n.kind === "step")!.id }); })
         .catch((err: Error) => setNotice({ tone: "err", text: `The request could not be opened: ${err.message}` }))
@@ -87,14 +90,14 @@ export default function Builder() {
     if (ready || !fromId.current) return;
     const def = agentById(fromId.current);
     if (!def) return;
-    setFlow(flowFromAgent(def, agentById));
+    setFlow(flowFromAgent(def, agentById, agentAt));
     setReady(true);
     setFitTick((n) => n + 1);
   }, [agentById, ready]);
 
   useEffect(() => {
-    // Editing an existing agent leaves the new-agent draft alone.
-    if (!ready || fromId.current) return;
+    // Editing an agent or building a request leaves the new-agent draft alone.
+    if (!ready || fromId.current || fromRequest.current) return;
     try { window.localStorage.setItem(STORE, JSON.stringify(flow)); } catch { /* storage can be unavailable */ }
   }, [flow, ready]);
 
@@ -269,7 +272,7 @@ export default function Builder() {
       }
       if (publish) {
         await refreshAgents();
-        if (!fromId.current) window.localStorage.removeItem(STORE);
+        if (!fromId.current && !fromRequest.current) window.localStorage.removeItem(STORE);
         router.push(`/agents#${encodeURIComponent(id)}`);
       } else {
         setNotice({ tone: "ok", text: `Draft of ${flow.name.trim()} saved.` });
