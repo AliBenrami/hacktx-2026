@@ -132,6 +132,10 @@ wait:
 			stop = &contracts.RunError{Code: contracts.ErrInternal, Message: "the run was cancelled"}
 			break wait
 		case waitErr = <-waitDone:
+			if ctx.Err() != nil { // a cancel also ends the wait, with an error
+				stop = &contracts.RunError{Code: contracts.ErrInternal, Message: "the run was cancelled"}
+				break wait
+			}
 			if waitErr != nil {
 				break wait
 			}
@@ -161,7 +165,7 @@ wait:
 		}
 		unreadable = 0
 		known = childSessions(seen.messages)
-		if stop = limitStop(limits, c.usageWith(seen), seen.messages); stop != nil {
+		if stop = limitStop(limits, c.usageWith(seen), seen); stop != nil {
 			break wait
 		}
 		if idle && settled(seen.messages) {
@@ -176,7 +180,7 @@ wait:
 
 	readCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if stop != nil {
+	if stop != nil || waitErr != nil {
 		// Specialists run in their own sessions, so stopping the lead alone
 		// would leave them working.
 		for _, id := range append([]string{run.OpenCodeSessionID}, known...) {
@@ -199,6 +203,10 @@ wait:
 	// transcript names the cap that the recorded actions actually crossed.
 	if re, ok := mapErr.(*contracts.RunError); ok && re.Code == contracts.ErrBudgetExceeded && (stop == nil || stop.Code == contracts.ErrBudgetExceeded) {
 		return output, usage, invocations, tools, mapErr
+	}
+	if stop == nil && mapErr == nil {
+		// The last calls may have come after the last look at the specialists.
+		stop = limitStop(limits, usage, seen)
 	}
 	if stop != nil {
 		return output, usage, invocations, tools, stop
@@ -275,6 +283,10 @@ func (c *Coordinator) trackApprovals(ctx context.Context, run contracts.Run, lea
 	var added []contracts.RunApproval
 	c.mu.Lock()
 	for id, item := range current {
+		if entry.answered[id] {
+			delete(current, id)
+			continue
+		}
 		if have, ok := entry.approvals[id]; ok {
 			current[id] = have
 		} else {
@@ -309,6 +321,9 @@ func (c *Coordinator) DecideApproval(ctx context.Context, runID, approvalID, act
 	if ok {
 		item, ok = entry.approvals[approvalID]
 		delete(entry.approvals, approvalID)
+		if ok {
+			entry.answered[approvalID] = true
+		}
 	}
 	c.mu.Unlock()
 	if !ok {
@@ -321,6 +336,7 @@ func (c *Coordinator) DecideApproval(ctx context.Context, runID, approvalID, act
 	if err := c.client.ReplyPermission(ctx, item.SessionID, approvalID, decision); err != nil {
 		log.Printf("NMC3 run %s approval reply failed: %v", runID, err)
 		c.mu.Lock()
+		delete(entry.answered, approvalID)
 		entry.approvals[approvalID] = item
 		c.mu.Unlock()
 		return &contracts.RunError{Code: contracts.ErrInternal, Message: "the decision could not be delivered; try again"}

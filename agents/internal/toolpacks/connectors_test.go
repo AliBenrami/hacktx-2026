@@ -142,12 +142,13 @@ func TestReadPage(t *testing.T) {
 	}))
 	defer page.Close()
 	// The real client must refuse this address: it is on the loopback network.
-	for _, address := range []string{page.URL, "http://localhost:1/", "http://169.254.169.254/latest/meta-data", "http://[::1]/", "http://2130706433/"} {
+	for _, address := range []string{page.URL, "http://localhost:1/", "http://169.254.169.254/latest/meta-data", "http://[::1]/"} {
 		if _, err := call(t, r, "web", "read_page", `{"url":"`+address+`"}`); err == nil || !strings.Contains(err.Error(), "public internet") {
 			t.Errorf("%s was not refused: %v", address, err)
 		}
 	}
-	for _, address := range []string{"file:///etc/passwd", "ftp://e.com", "example.com", "http://user:pw@e.com"} {
+	// Some resolvers read a bare number as 127.0.0.1 and others do not know it.
+	for _, address := range []string{"http://2130706433/", "file:///etc/passwd", "ftp://e.com", "example.com", "http://user:pw@e.com"} {
 		if _, err := call(t, r, "web", "read_page", `{"url":"`+address+`"}`); err == nil {
 			t.Errorf("%s was accepted", address)
 		}

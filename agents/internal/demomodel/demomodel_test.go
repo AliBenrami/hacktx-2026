@@ -42,4 +42,21 @@ func TestStagesRunInOrder(t *testing.T) {
 	}
 }
 
+func TestScopedToolsGetTheScopeFromTheInput(t *testing.T) {
+	var pull tool
+	pull.Function.Name = "tools_repo_get_pull_request"
+	pull.Function.Parameters.Required = []string{"scope", "number"}
+	_, calls := decide(req(`Input (JSON): {"question":"Review #7","scope":"signed"}`, pull))
+	if len(calls) != 1 || calls[0].Function.Arguments != `{"number":7,"scope":"signed"}` {
+		t.Fatalf("%+v", calls)
+	}
+	if _, calls := decide(req(`Input (JSON): {"question":"Review #7"}`, pull)); len(calls) != 0 {
+		t.Fatalf("made up a scope: %+v", calls)
+	}
+}
+
+func req(user string, tools ...tool) request {
+	return request{Messages: []message{{Role: "user", Content: mustJSON(user)}}, Tools: tools}
+}
+
 func mustJSON(v any) json.RawMessage { b, _ := json.Marshal(v); return b }

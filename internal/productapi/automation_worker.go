@@ -321,6 +321,7 @@ func (w *AutomationWorker) reconcile(ctx context.Context) error {
 			continue
 		}
 		request.Header.Set(platform.InternalHeader, platform.InternalToken())
+		request.Header.Set(platform.WorkerHeader, "1")
 		response, err := w.Client.Do(request)
 		if err != nil {
 			continue

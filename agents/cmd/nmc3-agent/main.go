@@ -282,6 +282,12 @@ func guardInternal(next http.Handler) http.Handler {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
+		// Handlers read a missing employee as the application's worker, so a
+		// request that lost its employee on the way must not get that far.
+		if token != "" && r.Header.Get(platform.UserHeader) == "" && r.Header.Get(platform.WorkerHeader) == "" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
 		next.ServeHTTP(w, r.WithContext(toolpacks.WithOwner(r.Context(), toolpacks.Owner(r))))
 	})
 }

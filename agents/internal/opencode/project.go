@@ -18,8 +18,10 @@ type Permission struct {
 
 // compileProfiles turns a published agent and its delegates into OpenCode agent
 // entries. Agents built in the console are not in opencode.jsonc, so their
-// permissions have to be generated from the definition for each run.
-func compileProfiles(root contracts.AgentDefinition, defs map[string]contracts.AgentDefinition) (map[string]any, error) {
+// permissions have to be generated from the definition for each run. A model
+// picked for the run applies to the whole team; otherwise each specialist uses
+// its own, or the lead's when it has none.
+func compileProfiles(root contracts.AgentDefinition, defs map[string]contracts.AgentDefinition, model string) (map[string]any, error) {
 	team, err := teamOf(root, defs)
 	if err != nil {
 		return nil, err
@@ -38,6 +40,10 @@ func compileProfiles(root contracts.AgentDefinition, defs map[string]contracts.A
 			// A specialist sits at depth 1 and never delegates further.
 			def.Role = "specialist"
 		}
+		preferred := model
+		if preferred == "" {
+			preferred = def.PreferredModel
+		}
 		entry := map[string]any{
 			"description": def.Name,
 			"mode":        mode,
@@ -46,6 +52,9 @@ func compileProfiles(root contracts.AgentDefinition, defs map[string]contracts.A
 		}
 		if def.Limits.MaxModelTurns > 0 {
 			entry["steps"] = def.Limits.MaxModelTurns
+		}
+		if _, _, err := splitModel(preferred); i > 0 && err == nil && contracts.ValidModelID(preferred) {
+			entry["model"] = preferred
 		}
 		profiles[def.ID] = entry
 	}

@@ -1,8 +1,10 @@
 package productapi
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 
 	"github.com/khangdoan514/hacktx-2026/internal/platform"
@@ -95,5 +97,37 @@ func TestAllowAgentUsesEmployeeRoles(t *testing.T) {
 	}
 	if err := allowAgent(analyst, http.MethodPost, "/agent-api/approvals/one/decision", ""); err == nil {
 		t.Fatal("analyst decided an approval")
+	}
+	for _, path := range []string{"/agent-api/agent-runs/one/approvals/two", "/agent-api/agent-runs/one/cancel"} {
+		if err := allowAgent(analyst, http.MethodPost, path, ""); err != nil {
+			t.Fatalf("%s must reach the agent service, which checks the owner: %v", path, err)
+		}
+	}
+}
+
+// A client may name any header in Connection, and the proxy then drops it.
+func TestProxyKeepsTheEmployeeItStamped(t *testing.T) {
+	var got http.Header
+	var path string
+	agent := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { got, path = r.Header, r.URL.Path }))
+	defer agent.Close()
+	upstream, _ := url.Parse(agent.URL)
+	req := httptest.NewRequest(http.MethodGet, "/agent-api/agent-runs", nil)
+	req.Header.Set("Connection", "X-NMC3-User, X-NMC3-Tenant, X-NMC3-Roles")
+	req.Header.Set(platform.UserHeader, "someone-else")
+	req.Header.Set(platform.WorkerHeader, "1")
+	agentProxy(upstream, platform.Actor{ID: "ada", OrgID: "org", Roles: []string{"requester"}}).ServeHTTP(httptest.NewRecorder(), req)
+	if path != "/v1/agent-runs" || got.Get(platform.UserHeader) != "ada" || got.Get(platform.TenantHeader) != "org" || got.Get(platform.RolesHeader) != "requester" || got.Get(platform.WorkerHeader) != "" {
+		t.Fatalf("%s %v", path, got)
+	}
+}
+
+func TestRunStartForwardsOnlyWhatWasChecked(t *testing.T) {
+	data, err := (&Server{}).prepareAgentRunPayload(context.Background(), []byte(`{"Agent_ID":"vendor-orchestrator","agent_id":"partner-analytics","ACTOR_ID":"someone-else","Shared_Context":[{"title":"x"}],"extra":1,"input":{}}`), platform.Actor{ID: "ada"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(data); got != `{"agent_id":"partner-analytics","agent_version":"","input":{}}` {
+		t.Fatal(got)
 	}
 }

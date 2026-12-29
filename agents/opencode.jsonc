@@ -234,7 +234,7 @@
         { "action": "*", "resource": "*", "effect": "deny" },
         { "action": "read", "resource": "*", "effect": "allow" },
         { "action": "glob", "resource": "*", "effect": "allow" },
-        { "action": "grep", "resource": "*", "effect": "ask" },
+        { "action": "grep", "resource": "*", "effect": "deny" },
         { "action": "catalog_*", "resource": "*", "effect": "deny" },
         { "action": "catalog_search", "resource": "*", "effect": "allow" },
         { "action": "tools_*", "resource": "*", "effect": "allow" },

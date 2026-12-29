@@ -77,7 +77,7 @@ func (r *Runner) readPage(ctx context.Context, a arguments) (any, error) {
 	if resp.StatusCode >= 400 {
 		return nil, fmt.Errorf("the page returned status %d", resp.StatusCode)
 	}
-	kind := strings.TrimSpace(strings.SplitN(resp.Header.Get("Content-Type"), ";", 2)[0])
+	kind := strings.ToLower(strings.TrimSpace(strings.SplitN(resp.Header.Get("Content-Type"), ";", 2)[0]))
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxPage))
 	if err != nil {
 		return nil, errors.New("the page could not be read")

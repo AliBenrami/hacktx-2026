@@ -205,7 +205,7 @@ func decide(req request) (string, []toolCall) {
 		if called[name] || !(strings.HasPrefix(name, "tools_") || name == "catalog_search") {
 			continue
 		}
-		args, ok := fill(t, task, results)
+		args, ok := fill(t, task, scopeOf(user.String()))
 		if !ok {
 			continue
 		}
@@ -249,7 +249,7 @@ func stages(text string) [][]string {
 
 // fill builds arguments from the task text. A required field the task does not
 // mention means the tool is skipped rather than called with a made-up value.
-func fill(t tool, task string, results []string) (map[string]any, bool) {
+func fill(t tool, task, scope string) (map[string]any, bool) {
 	args := map[string]any{}
 	first := func(re *regexp.Regexp, group int) string {
 		if m := re.FindStringSubmatch(urlRef.ReplaceAllString(task, " ")); m != nil {
@@ -280,6 +280,8 @@ func fill(t tool, task string, results []string) (map[string]any, bool) {
 				return nil, false
 			}
 			value = number
+		case "scope":
+			value = scope
 		case "title":
 			value = "Demo: " + clip(task, 80)
 		case "body":
@@ -349,6 +351,17 @@ func digest(text string) string {
 		return clip(text, 160)
 	}
 	return strings.Join(found[:min(len(found), 4)], ", ")
+}
+
+// scopeOf is the repository scope a GitHub rule or automation puts in the input.
+func scopeOf(user string) string {
+	var in struct {
+		Scope string `json:"scope"`
+	}
+	if m := inputLine.FindStringSubmatch(user); m != nil {
+		_ = json.Unmarshal([]byte(m[1]), &in)
+	}
+	return in.Scope
 }
 
 func taskOf(user string) string {

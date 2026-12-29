@@ -109,6 +109,9 @@ func (r *Runner) github(ctx context.Context, cred Credential, tool string, a arg
 			kind = "pulls"
 		}
 		u := fmt.Sprintf("%s/repos/%s/%s/%s?state=%s&per_page=%d", r.GitHubAPI, esc(a.str("owner")), esc(a.str("repo")), kind, state, a.limit())
+		if into := a.str("base"); into != "" && kind == "pulls" {
+			u += "&base=" + url.QueryEscape(into)
+		}
 		var out []struct {
 			Number      int                    `json:"number"`
 			Title       string                 `json:"title"`
@@ -161,7 +164,7 @@ func (r *Runner) github(ctx context.Context, cred Credential, tool string, a arg
 		if err := a.require("number"); err != nil {
 			return nil, err
 		}
-		return r.githubPullRequest(ctx, tok, base, a.number("number"))
+		return r.githubPullRequest(ctx, tok, base, a.number("number"), a.str("base"))
 	case "list_commits":
 		q := url.Values{"per_page": {fmt.Sprint(a.limit())}}
 		if ref := a.str("ref"); ref != "" {
@@ -243,7 +246,7 @@ func (r *Runner) github(ctx context.Context, cred Credential, tool string, a arg
 
 // githubPullRequest returns the description and as much of the diff as fits.
 // Files that do not fit are still listed, so the reader knows what is missing.
-func (r *Runner) githubPullRequest(ctx context.Context, tok, base string, number int) (any, error) {
+func (r *Runner) githubPullRequest(ctx context.Context, tok, base string, number int, into string) (any, error) {
 	var pr struct {
 		Number    int                    `json:"number"`
 		Title     string                 `json:"title"`
@@ -267,6 +270,9 @@ func (r *Runner) githubPullRequest(ctx context.Context, tok, base string, number
 	path := fmt.Sprintf("%s/pulls/%d", base, number)
 	if err := r.getJSON(ctx, path, tok, githubHeaders, &pr); err != nil {
 		return nil, err
+	}
+	if into != "" && pr.Base.Ref != into {
+		return nil, fmt.Errorf("pull request %d does not target %s", number, into)
 	}
 	var files []struct {
 		Filename string `json:"filename"`

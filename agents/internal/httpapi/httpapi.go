@@ -93,7 +93,12 @@ func (h *handler) cancel(w http.ResponseWriter, r *http.Request, id string) {
 		writeError(w, http.StatusMethodNotAllowed, contracts.ErrInvalidInput, "method not allowed")
 		return
 	}
-	if _, ok := h.visibleRun(w, r, id); !ok {
+	run, ok := h.visibleRun(w, r, id)
+	if !ok {
+		return
+	}
+	if !viewerOf(r).cancels(run) {
+		writeError(w, http.StatusForbidden, contracts.ErrToolNotAllowed, "only the person who started this run, an operator or an administrator can cancel it")
 		return
 	}
 	if err := c.Cancel(r.Context(), id); err != nil {
@@ -295,7 +300,11 @@ func (v viewer) sees(run contracts.Run) bool {
 }
 
 func (v viewer) decides(run contracts.Run) bool {
-	return v.user != "" && v.sees(run) && (run.ActorID == v.user || v.roles["administrator"])
+	return v.user != "" && run.TenantID == v.tenant && v.sees(run) && (run.ActorID == v.user || v.roles["administrator"])
+}
+
+func (v viewer) cancels(run contracts.Run) bool {
+	return v.user == "" || run.ActorID == v.user || v.roles["administrator"] || v.roles["operator"]
 }
 
 // visibleRun loads a run the caller may see. Someone else's run looks missing.

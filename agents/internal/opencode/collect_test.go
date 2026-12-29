@@ -3,6 +3,7 @@ package opencode
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -21,6 +22,7 @@ type teamBackend struct {
 	mu          sync.Mutex
 	decision    string
 	interrupted []string
+	slow        bool // answer late, and hold /wait open as OpenCode does
 }
 
 const (
@@ -32,6 +34,13 @@ const (
 )
 
 func (b *teamBackend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if b.slow {
+		if strings.HasSuffix(r.URL.Path, "/wait") {
+			<-r.Context().Done()
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
@@ -77,6 +86,22 @@ func (b *teamBackend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func startTeam(t *testing.T, limits contracts.Limits) (*Coordinator, *memory, *teamBackend, contracts.Run) {
 	t.Helper()
+	return startTeamOn(t, limits, &teamBackend{})
+}
+
+func startTeamOn(t *testing.T, limits contracts.Limits, backend *teamBackend) (*Coordinator, *memory, *teamBackend, contracts.Run) {
+	t.Helper()
+	c, mem := team(t, backend)
+	run, err := c.Start(toolpacks.WithOwner(context.Background(), "org:ada"), contracts.StartRunRequest{AgentID: "lead", AgentVersion: "2.0.0", Input: json.RawMessage(`{}`), Limits: limits})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c, mem, backend, run
+}
+
+// team is a coordinator with a published lead and writer. Ada has connected GitHub.
+func team(t *testing.T, backend http.Handler) (*Coordinator, *memory) {
+	t.Helper()
 	previous := budgetPollInterval
 	budgetPollInterval = 5 * time.Millisecond
 	t.Cleanup(func() { budgetPollInterval = previous })
@@ -85,7 +110,6 @@ func startTeam(t *testing.T, limits contracts.Limits) (*Coordinator, *memory, *t
 	if err := toolpacks.NewStore(tools).ForOwner("org:ada").Put("github", toolpacks.Credential{Kind: "token", AccessToken: "x"}); err != nil {
 		t.Fatal(err)
 	}
-	backend := &teamBackend{}
 	server := httptest.NewServer(backend)
 	t.Cleanup(server.Close)
 	client, err := NewClient(server.URL, "secret", server.Client())
@@ -105,11 +129,7 @@ func startTeam(t *testing.T, limits contracts.Limits) (*Coordinator, *memory, *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	run, err := c.Start(toolpacks.WithOwner(context.Background(), "org:ada"), contracts.StartRunRequest{AgentID: "lead", AgentVersion: "2.0.0", Input: json.RawMessage(`{}`), Limits: limits})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return c, mem, backend, run
+	return c, mem
 }
 
 func waitApproval(t *testing.T, c *Coordinator, id string) contracts.RunApproval {
@@ -176,7 +196,14 @@ func TestRunWaitsForSpecialistAndApproval(t *testing.T) {
 }
 
 func TestCancelStopsTheWholeTeam(t *testing.T) {
-	c, mem, backend, run := startTeam(t, openLimits())
+	t.Run("quick", func(t *testing.T) { cancelTeam(t, false) })
+	for range 12 { // the cancel races the wait, so once proves little
+		t.Run("slow", func(t *testing.T) { cancelTeam(t, true) })
+	}
+}
+
+func cancelTeam(t *testing.T, slow bool) {
+	c, mem, backend, run := startTeamOn(t, openLimits(), &teamBackend{slow: slow})
 	waitApproval(t, c, run.ID)
 	if err := c.Cancel(context.Background(), run.ID); err != nil {
 		t.Fatal(err)
@@ -195,7 +222,7 @@ func TestCancelStopsTheWholeTeam(t *testing.T) {
 }
 
 func TestMissingConnectionStopsBeforeStart(t *testing.T) {
-	c, _, _, _ := startTeam(t, openLimits())
+	c, _ := team(t, &teamBackend{})
 	_, err := c.Start(toolpacks.WithOwner(context.Background(), "org:bob"), contracts.StartRunRequest{AgentID: "lead", AgentVersion: "2.0.0", Input: json.RawMessage(`{}`), Limits: openLimits()})
 	if err == nil || !strings.Contains(err.Error(), "GitHub") {
 		t.Fatalf("err=%v", err)
@@ -210,5 +237,89 @@ func TestRejectedCallSaysSo(t *testing.T) {
 	stopped := map[string]any{"status": "error", "error": map[string]any{"type": "aborted", "message": "Step interrupted"}}
 	if got := callError(contracts.ErrInternal, stopped); got.Code != contracts.ErrInternal {
 		t.Fatalf("%+v", got)
+	}
+}
+
+func TestTeamToolCallsCountAgainstTheRun(t *testing.T) {
+	call := Message{Type: "assistant", Content: []Part{{Type: "tool", Name: "tools_web_read_page"}, {Type: "tool", Name: "tools_web_read_page"}}}
+	seen := observation{children: map[string]childReport{"a": {messages: []Message{call}}}}
+	if stop := limitStop(openLimits(), contracts.Usage{}, seen); stop != nil {
+		t.Fatalf("stopped inside the limit: %v", stop)
+	}
+	seen.children["b"] = childReport{messages: []Message{call}}
+	if stop := limitStop(openLimits(), contracts.Usage{}, seen); stop == nil || stop.Code != contracts.ErrBudgetExceeded {
+		t.Fatalf("four calls passed a limit of two: %v", stop)
+	}
+}
+
+// OpenCode's list can be read just before an answer arrives and applied just after.
+func TestAnsweredApprovalDoesNotComeBack(t *testing.T) {
+	c, _ := team(t, &teamBackend{})
+	run := contracts.Run{ID: "run-1"}
+	entry := &inflightRun{approvals: map[string]contracts.RunApproval{}, answered: map[string]bool{"per_1": true}}
+	run.OpenCodeSessionID = "ses-child"
+	c.trackApprovals(context.Background(), run, "writer", observation{}, entry)
+	if len(entry.approvals) != 0 {
+		t.Fatalf("answered request is waiting again: %+v", entry.approvals)
+	}
+	entry.answered = map[string]bool{}
+	c.trackApprovals(context.Background(), run, "writer", observation{}, entry)
+	if len(entry.approvals) != 1 {
+		t.Fatal("a new request was not tracked")
+	}
+}
+
+// Work that starts without a record has no limits and cannot be cancelled.
+func TestRunIsSavedBeforeWorkStarts(t *testing.T) {
+	prompted := false
+	c, mem := team(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/prompt") {
+			prompted = true
+			http.Error(w, "{}", http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":{"id":"ses-lead"}}`))
+	}))
+	req := contracts.StartRunRequest{AgentID: "lead", AgentVersion: "2.0.0", Input: json.RawMessage(`{}`), Limits: openLimits()}
+	ctx := toolpacks.WithOwner(context.Background(), "org:ada")
+	if _, err := c.Start(ctx, req); err == nil || !prompted {
+		t.Fatalf("err=%v prompted=%v", err, prompted)
+	}
+	mem.mu.Lock()
+	for _, run := range mem.runs {
+		if run.State != contracts.StateFailed || run.Error == nil {
+			t.Errorf("run left as %s", run.State)
+		}
+	}
+	if len(mem.runs) != 1 {
+		t.Errorf("%d runs saved", len(mem.runs))
+	}
+	mem.mu.Unlock()
+	prompted = false
+	c.store = refusing{mem}
+	if _, err := c.Start(ctx, req); err == nil || prompted {
+		t.Fatalf("work started without a record: err=%v", err)
+	}
+}
+
+type refusing struct{ contracts.RunStore }
+
+func (refusing) Create(context.Context, contracts.Run) error { return errors.New("database is down") }
+
+func TestSpecialistsKeepTheirModel(t *testing.T) {
+	lead := contracts.AgentDefinition{ID: "lead", Version: "1.0.0", Role: "orchestrator", AllowedDelegates: []string{"a", "b"}, PreferredModel: "x/lead"}
+	defs := map[string]contracts.AgentDefinition{
+		"a@1.0.0": {ID: "a", Version: "1.0.0", Role: "specialist", PreferredModel: "x/own"},
+		"b@1.0.0": {ID: "b", Version: "1.0.0", Role: "specialist"},
+	}
+	model := func(picked, id string) any {
+		profiles, err := compileProfiles(lead, defs, picked)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return profiles[id].(map[string]any)["model"]
+	}
+	if model("", "a") != "x/own" || model("", "b") != nil || model("x/run", "a") != "x/run" || model("x/run", "b") != "x/run" {
+		t.Fatalf("%v %v %v", model("", "a"), model("", "b"), model("x/run", "a"))
 	}
 }
