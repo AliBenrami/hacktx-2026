@@ -68,32 +68,51 @@ var stopStep = 3 * time.Second
 // stopTeam interrupts the lead, then every specialist it launched. Specialists
 // run in their own sessions, and one may have started after the last look, so
 // OpenCode is asked for them once the lead can no longer add to the list.
+// Whatever fails is tried again.
 func (c *Coordinator) stopTeam(sessionID string, known []string) {
-	stop := func(id string) {
-		ctx, cancel := context.WithTimeout(context.Background(), stopStep)
-		defer cancel()
-		if err := c.client.Interrupt(ctx, id); err != nil {
-			log.Printf("NMC3 could not stop session %s: %v", id, err)
+	team := append([]string{sessionID}, known...)
+	stopped := map[string]bool{}
+	stopAll := func() {
+		for _, id := range team {
+			if stopped[id] {
+				continue
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), stopStep)
+			err := c.client.Interrupt(ctx, id)
+			cancel()
+			if stopped[id] = err == nil; err != nil {
+				log.Printf("NMC3 could not stop session %s: %v", id, err)
+			}
 		}
 	}
-	stop(sessionID)
-	for _, id := range known {
-		stop(id)
-	}
+	complete := false // the list is final once the lead has stopped
 	for try := range 3 {
-		ctx, cancel := context.WithTimeout(context.Background(), stopStep)
-		children, err := c.client.Children(ctx, sessionID)
-		cancel()
-		if err == nil {
+		if try > 0 {
+			time.Sleep(budgetPollInterval)
+		}
+		stopAll()
+		if !complete {
+			ctx, cancel := context.WithTimeout(context.Background(), stopStep)
+			children, err := c.client.Children(ctx, sessionID)
+			cancel()
+			if err != nil {
+				log.Printf("NMC3 could not list the specialists of %s: %v", sessionID, err)
+			}
 			for _, id := range children {
-				if !listed(known, id) {
-					stop(id)
+				if !listed(team, id) {
+					team = append(team, id)
 				}
 			}
+			complete = err == nil && stopped[sessionID]
+			stopAll()
+		}
+		done := complete
+		for _, id := range team {
+			done = done && stopped[id]
+		}
+		if done {
 			return
 		}
-		log.Printf("NMC3 could not list the specialists of %s (try %d): %v", sessionID, try+1, err)
-		time.Sleep(budgetPollInterval)
 	}
 }
 

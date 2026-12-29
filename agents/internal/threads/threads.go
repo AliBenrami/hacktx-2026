@@ -587,7 +587,7 @@ func (h *Handler) send(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), turnTimeout)
 	h.mu.Lock()
-	if _, running := h.busy[id]; running {
+	if _, running := h.busy[id]; running || h.stops[id] > 0 {
 		h.mu.Unlock()
 		cancel()
 		fail(w, http.StatusConflict, errBusy, "the thread is still answering")

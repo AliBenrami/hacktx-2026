@@ -317,3 +317,22 @@ func TestThreadStaysBusyUntilStopped(t *testing.T) {
 	}
 	t.Fatal("the thread stayed busy")
 }
+
+// A stop that arrives just after a turn ends must not reach the next one either.
+func TestNoTurnStartsWhileAStopIsUnderWay(t *testing.T) {
+	b := &slowStop{fake: &fake{release: make(chan struct{}), prompted: make(chan string, 1)}, entered: make(chan struct{}), finish: make(chan struct{})}
+	h := New(b, t.TempDir(), "", "a/b")
+	do(h, "POST", "/v1/threads", `{}`)
+	stopped := make(chan struct{})
+	go func() { do(h, "POST", "/v1/threads/ses_1/interrupt", ``); close(stopped) }()
+	<-b.entered
+	if rec := do(h, "POST", "/v1/threads/ses_1/messages", `{"text":"next"}`); rec.Code != http.StatusConflict {
+		t.Fatalf("started during a stop: %d", rec.Code)
+	}
+	close(b.finish)
+	<-stopped
+	if rec := do(h, "POST", "/v1/threads/ses_1/messages", `{"text":"next"}`); rec.Code != http.StatusAccepted {
+		t.Fatalf("refused after the stop: %d", rec.Code)
+	}
+	close(b.release)
+}

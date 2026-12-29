@@ -395,12 +395,17 @@ func TestSpecialistsKeepTheirModel(t *testing.T) {
 func TestStopReachesASpecialistLaunchedLate(t *testing.T) {
 	var mu sync.Mutex
 	var stopped []string
-	lists := 0
+	lists, refused := 0, false
 	c, _ := team(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if id, ok := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/api/session/"), "/interrupt"); ok {
 			mu.Lock()
+			defer mu.Unlock()
+			if id == "ses-known" && !refused {
+				refused = true
+				http.Error(w, "{}", http.StatusServiceUnavailable)
+				return
+			}
 			stopped = append(stopped, id)
-			mu.Unlock()
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
