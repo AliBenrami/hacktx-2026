@@ -27,6 +27,8 @@ type Store = {
   startRun: (o: { agent: string; input: Record<string, unknown>; model?: string; limits?: Limits }) => Promise<string>;
   /** Held tool calls the signed-in person may answer, across every run. */
   waiting: RunApproval[];
+  /** Drops a decided tool call for good, whatever an earlier poll still reports. */
+  markAnswered: (id: string) => void;
   cancelRun: (id: string) => Promise<void>;
   refresh: () => Promise<void>;
   refreshAgents: () => Promise<void>;
@@ -70,6 +72,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   // Answers can arrive out of order; an older one must not undo a newer one.
   const asked = useRef(0);
   const applied = useRef(0);
+  const answered = useRef(new Set<string>());
+  const markAnswered = useCallback((id: string) => {
+    answered.current.add(id);
+    setWaiting((held) => held.filter((a) => a.id !== id));
+  }, []);
   const refresh = useCallback(async () => {
     const turn = ++asked.current;
     try {
@@ -77,7 +84,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (turn < applied.current) return;
       applied.current = turn;
       setRuns(next.runs);
-      setWaiting(next.waiting);
+      setWaiting(next.waiting.filter((a) => !answered.current.has(a.id)));
       setServiceError(null);
     } catch (err) {
       if (err instanceof AgentRequestError && err.status === 401) expire();
@@ -135,11 +142,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const agentById = useCallback((id: string) => agents.find((a) => a.id === id), [agents]);
 
   const value = useMemo<Store>(() => ({
-    agents, agentById, runs, waiting, live, plan, startRun, cancelRun, refresh, refreshAgents, drawer,
+    agents, agentById, runs, waiting, markAnswered, live, plan, startRun, cancelRun, refresh, refreshAgents, drawer,
     openAgent: (agent, o) => { setDrawer({ agent, ...o }); },
     closeAgent: () => setDrawer(null),
     toasts, toast, serviceError,
-  }), [agents, agentById, runs, waiting, live, plan, startRun, cancelRun, refresh, refreshAgents, drawer, toasts, toast, serviceError]);
+  }), [agents, agentById, runs, waiting, markAnswered, live, plan, startRun, cancelRun, refresh, refreshAgents, drawer, toasts, toast, serviceError]);
 
   if (!ready) return null;
   return (

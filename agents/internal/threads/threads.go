@@ -93,15 +93,20 @@ type Handler struct {
 	agent   string
 	model   string
 
-	mu    sync.Mutex
-	busy  map[string]context.CancelFunc
-	fails map[string]string
+	mu   sync.Mutex
+	busy map[string]context.CancelFunc
+	// stops counts interrupts under way. A stopped turn stays busy until they
+	// are done, so they cannot reach the next one.
+	stops   map[string]int
+	stopped *sync.Cond
+	fails   map[string]string
 }
 
 // New returns a handler. agent names the opencode.jsonc profile and model is
 // the default "provider/model" selector.
 func New(backend Backend, workdir, agent, model string, stores ...Store) *Handler {
-	h := &Handler{backend: backend, workdir: workdir, agent: agent, model: model, busy: map[string]context.CancelFunc{}, fails: map[string]string{}}
+	h := &Handler{backend: backend, workdir: workdir, agent: agent, model: model, busy: map[string]context.CancelFunc{}, fails: map[string]string{}, stops: map[string]int{}}
+	h.stopped = sync.NewCond(&h.mu)
 	if len(stores) > 0 {
 		h.store = stores[0]
 	}
@@ -614,6 +619,9 @@ func (h *Handler) send(w http.ResponseWriter, r *http.Request, id string) {
 			err = h.backend.Wait(ctx, id)
 		}
 		h.mu.Lock()
+		for h.stops[id] > 0 {
+			h.stopped.Wait()
+		}
 		delete(h.busy, id)
 		if err != nil && !errors.Is(err, context.Canceled) {
 			h.fails[id] = "The agent could not finish this turn."
@@ -645,8 +653,16 @@ func (h *Handler) interrupt(w http.ResponseWriter, r *http.Request, id string) {
 	if cancel, ok := h.busy[id]; ok {
 		cancel()
 	}
+	h.stops[id]++
 	h.mu.Unlock()
-	if err := h.backend.Interrupt(r.Context(), id); err != nil {
+	err := h.backend.Interrupt(r.Context(), id)
+	h.mu.Lock()
+	if h.stops[id]--; h.stops[id] == 0 {
+		delete(h.stops, id)
+	}
+	h.stopped.Broadcast()
+	h.mu.Unlock()
+	if err != nil {
 		fail(w, http.StatusBadGateway, contracts.ErrInternal, "could not stop the thread")
 		return
 	}

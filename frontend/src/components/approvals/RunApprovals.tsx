@@ -12,7 +12,7 @@ import s from "./RunApprovals.module.css";
  * sends it as is, through the accounts of whoever started the run.
  */
 export default function RunApprovals({ plan }: { plan: RunPlan }) {
-  const { agentById, refresh, toast } = useStore();
+  const { agentById, refresh, toast, markAnswered } = useStore();
   const [answered, setAnswered] = useState<string[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
   const held = plan.approvals.filter((a) => !answered.includes(a.id));
@@ -23,6 +23,7 @@ export default function RunApprovals({ plan }: { plan: RunPlan }) {
     try {
       await agentApi.decide(plan.id, a.id, decision);
       setAnswered((ids) => [...ids, a.id]);
+      markAnswered(a.id);
       toast(decision === "approve" ? "Approved" : "Rejected");
       await refresh();
     } catch (err) {

@@ -51,6 +51,8 @@ func (b *teamBackend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case path == "/api/mcp":
 		_, _ = w.Write([]byte(toolsUp))
+	case path == "" && r.Method == http.MethodGet: // sessions the lead launched
+		data(`[{"id":"ses-child"}]`)
 	case path == "":
 		data(`{"id":"ses-lead"}`)
 	case strings.HasSuffix(path, "/reply"):
@@ -393,6 +395,7 @@ func TestSpecialistsKeepTheirModel(t *testing.T) {
 func TestStopReachesASpecialistLaunchedLate(t *testing.T) {
 	var mu sync.Mutex
 	var stopped []string
+	lists := 0
 	c, _ := team(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if id, ok := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/api/session/"), "/interrupt"); ok {
 			mu.Lock()
@@ -401,10 +404,14 @@ func TestStopReachesASpecialistLaunchedLate(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		_, _ = w.Write([]byte(`{"data":[` + leadLaunch + `]}`))
+		if lists++; lists == 1 || r.URL.Query().Get("parentID") != "ses-lead" {
+			http.Error(w, "{}", http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":[{"id":"ses-known"},{"id":"ses-late"}]}`))
 	}))
-	c.stopTeam(context.Background(), "ses-lead", nil)
-	if strings.Join(stopped, " ") != "ses-lead ses-child" {
+	c.stopTeam("ses-lead", []string{"ses-known"})
+	if strings.Join(stopped, " ") != "ses-lead ses-known ses-late" {
 		t.Fatalf("stopped %v", stopped)
 	}
 }
@@ -424,6 +431,27 @@ func TestUnreadableSpecialistFailsTheRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	if done := waitRun(t, mem, run.ID); done.State != contracts.StateFailed || !strings.Contains(done.Error.Message, "could not be read") {
+		t.Fatalf("state=%s error=%v", done.State, done.Error)
+	}
+}
+
+// The specialist's session alone shows it is over budget.
+func TestLimitsHoldWithoutTheTranscript(t *testing.T) {
+	backend := &teamBackend{} // waits for an approval, so only a limit can end it
+	c, mem := team(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/session/ses-child/message" {
+			http.Error(w, "{}", http.StatusInternalServerError)
+			return
+		}
+		backend.ServeHTTP(w, r)
+	}))
+	limits := openLimits()
+	limits.MaxTokens = 25 // the lead uses 22, the specialist 11
+	run, err := c.Start(toolpacks.WithOwner(context.Background(), "org:ada"), contracts.StartRunRequest{AgentID: "lead", AgentVersion: "2.0.0", Input: json.RawMessage(`{}`), Limits: limits})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done := waitRun(t, mem, run.ID); done.Error == nil || done.Error.Code != contracts.ErrBudgetExceeded {
 		t.Fatalf("state=%s error=%v", done.State, done.Error)
 	}
 }

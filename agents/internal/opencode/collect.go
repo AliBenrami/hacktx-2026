@@ -24,6 +24,7 @@ var approvalWait = 30 * time.Minute
 type childReport struct {
 	session  Session
 	messages []Message
+	read     bool // messages could be fetched
 }
 
 // observation is one look at a run while it is in flight.
@@ -53,30 +54,57 @@ func (c *Coordinator) observe(ctx context.Context, sessionID string, children bo
 		if err != nil {
 			continue
 		}
+		// The session alone still shows the model, tokens and cost.
 		childMessages, err := c.client.Messages(ctx, id)
-		if err != nil {
-			continue
-		}
-		seen.children[id] = childReport{session: child, messages: childMessages}
+		seen.children[id] = childReport{session: child, messages: childMessages, read: err == nil}
 	}
 	return seen, nil
 }
 
+// stopStep bounds each request made while stopping a team, so one slow answer
+// cannot use up the time needed to stop the others.
+var stopStep = 3 * time.Second
+
 // stopTeam interrupts the lead, then every specialist it launched. Specialists
 // run in their own sessions, and one may have started after the last look, so
-// the list is read again once the lead can no longer add to it.
-func (c *Coordinator) stopTeam(ctx context.Context, sessionID string, known []string) {
-	_ = c.client.Interrupt(ctx, sessionID)
-	if messages, err := c.client.Messages(ctx, sessionID); err == nil {
-		for _, id := range childSessions(messages) {
-			if !listed(known, id) {
-				known = append(known, id)
-			}
+// OpenCode is asked for them once the lead can no longer add to the list.
+func (c *Coordinator) stopTeam(sessionID string, known []string) {
+	stop := func(id string) {
+		ctx, cancel := context.WithTimeout(context.Background(), stopStep)
+		defer cancel()
+		if err := c.client.Interrupt(ctx, id); err != nil {
+			log.Printf("NMC3 could not stop session %s: %v", id, err)
 		}
 	}
+	stop(sessionID)
 	for _, id := range known {
-		_ = c.client.Interrupt(ctx, id)
+		stop(id)
 	}
+	for try := range 3 {
+		ctx, cancel := context.WithTimeout(context.Background(), stopStep)
+		children, err := c.client.Children(ctx, sessionID)
+		cancel()
+		if err == nil {
+			for _, id := range children {
+				if !listed(known, id) {
+					stop(id)
+				}
+			}
+			return
+		}
+		log.Printf("NMC3 could not list the specialists of %s (try %d): %v", sessionID, try+1, err)
+		time.Sleep(budgetPollInterval)
+	}
+}
+
+// unread reports whether some specialist's transcript is missing.
+func (o observation) unread() bool {
+	for _, id := range childSessions(o.messages) {
+		if !o.children[id].read {
+			return true
+		}
+	}
+	return false
 }
 
 func childSessions(messages []Message) []string {
@@ -199,16 +227,16 @@ wait:
 	}
 	c.clearApprovals(entry)
 
+	if stop != nil || waitErr != nil || readErr != nil {
+		c.stopTeam(run.OpenCodeSessionID, known)
+	}
 	readCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if stop != nil || waitErr != nil || readErr != nil {
-		c.stopTeam(readCtx, run.OpenCodeSessionID, known)
-	}
 	if waitErr != nil && stop == nil {
 		return nil, contracts.Usage{}, nil, nil, waitErr
 	}
 	seen, err := c.observe(readCtx, run.OpenCodeSessionID, true)
-	for try := 0; try < 5 && stop == nil && err == nil && len(seen.children) < len(childSessions(seen.messages)); try++ {
+	for try := 0; try < 5 && stop == nil && err == nil && seen.unread(); try++ {
 		time.Sleep(budgetPollInterval)
 		seen, err = c.observe(readCtx, run.OpenCodeSessionID, true)
 	}
@@ -230,7 +258,7 @@ wait:
 		if stop = limitStop(limits, usage, seen); stop == nil {
 			stop = modelStop(entry.model, seen)
 		}
-		if stop == nil && len(seen.children) < len(childSessions(seen.messages)) {
+		if stop == nil && seen.unread() {
 			stop = &contracts.RunError{Code: contracts.ErrInternal, Message: "a specialist's work could not be read, so the run's limits could not be checked"}
 		}
 	}

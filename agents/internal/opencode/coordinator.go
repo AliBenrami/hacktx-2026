@@ -218,9 +218,7 @@ func (c *Coordinator) begin(ctx context.Context, sessionID, prompt string, serve
 	}
 	log.Printf("NMC3 OpenCode Prompt failed: %v", err)
 	// The prompt may have arrived even though its reply did not.
-	stop, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	c.stopTeam(stop, sessionID, nil)
+	c.stopTeam(sessionID, nil)
 	return &contracts.RunError{Code: contracts.ErrInternal, Message: "agent session could not start"}
 }
 

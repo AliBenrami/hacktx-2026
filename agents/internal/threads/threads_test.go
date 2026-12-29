@@ -281,3 +281,39 @@ func TestStopReachesATurnThatIsStillStarting(t *testing.T) {
 		t.Fatal("the turn kept going")
 	}
 }
+
+type slowStop struct {
+	*fake
+	entered, finish chan struct{}
+}
+
+func (b *slowStop) Interrupt(context.Context, string) error {
+	close(b.entered)
+	<-b.finish
+	return nil
+}
+
+// A stop still on its way must not reach the next turn.
+func TestThreadStaysBusyUntilStopped(t *testing.T) {
+	b := &slowStop{fake: &fake{release: make(chan struct{}), prompted: make(chan string, 2)}, entered: make(chan struct{}), finish: make(chan struct{})}
+	h := New(b, t.TempDir(), "", "a/b")
+	do(h, "POST", "/v1/threads", `{}`)
+	do(h, "POST", "/v1/threads/ses_1/messages", `{"text":"one"}`)
+	<-b.prompted
+	stopped := make(chan struct{})
+	go func() { do(h, "POST", "/v1/threads/ses_1/interrupt", ``); close(stopped) }()
+	<-b.entered
+	time.Sleep(50 * time.Millisecond) // long enough for the cancelled turn to end
+	if rec := do(h, "POST", "/v1/threads/ses_1/messages", `{"text":"two"}`); rec.Code != http.StatusConflict {
+		t.Fatalf("a new turn started during the stop: %d", rec.Code)
+	}
+	close(b.finish)
+	<-stopped
+	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		if do(h, "POST", "/v1/threads/ses_1/messages", `{"text":"two"}`).Code == http.StatusAccepted {
+			close(b.release)
+			return
+		}
+	}
+	t.Fatal("the thread stayed busy")
+}

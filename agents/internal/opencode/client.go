@@ -395,6 +395,22 @@ func (c *Client) GetSession(ctx context.Context, sessionID string) (Session, err
 	return out.Data, nil
 }
 
+// Children lists the sessions a session has launched.
+func (c *Client) Children(ctx context.Context, sessionID string) ([]string, error) {
+	var out struct {
+		Data []Session `json:"data"`
+	}
+	path := "/api/session?" + url.Values{"parentID": {sessionID}, "limit": {"200"}}.Encode()
+	if err := c.call(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(out.Data))
+	for _, child := range out.Data {
+		ids = append(ids, child.ID)
+	}
+	return ids, nil
+}
+
 func (c *Client) Messages(ctx context.Context, sessionID string) ([]Message, error) {
 	var out messageEnvelope
 	if err := c.call(ctx, http.MethodGet, "/api/session/"+sessionID+"/message", nil, &out); err != nil {
