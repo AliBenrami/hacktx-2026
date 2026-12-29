@@ -20,6 +20,7 @@ import { flowFromRequest } from "@/lib/requests";
 import s from "./Builder.module.css";
 
 const STORE = "nmc3-builder-draft";
+const SINGLE_STORE = "nmc3-single-agent-draft";
 
 type Sel = { kind: "node" | "edge"; id: string } | null;
 type Notice = { tone: "ok" | "err"; text: string } | null;
@@ -56,13 +57,15 @@ export default function Builder() {
 
   // Load: ?from=<agent id> opens an existing agent once the roster has it, otherwise resume the last draft.
   const fromId = useRef<string | null>(null);
-  const fromRequest = useRef(false);
+  // Where this canvas is kept until it is published. An agent being edited or built from a request is not kept.
+  const draft = useRef<string | null>(STORE);
   useEffect(() => {
     const query = new URLSearchParams(window.location.search);
     fromId.current = query.get("from");
+    if (fromId.current) draft.current = null;
     const request = query.get("request");
     if (request) {
-      fromRequest.current = true;
+      draft.current = null;
       flowFromRequest(request)
         .then((next) => { setFlow(next); setSel({ kind: "node", id: next.nodes.find((n) => n.kind === "step")!.id }); })
         .catch((err: Error) => setNotice({ tone: "err", text: `The request could not be opened: ${err.message}` }))
@@ -70,18 +73,18 @@ export default function Builder() {
       return;
     }
     if (!fromId.current) {
-      if (query.get("template") === "single") {
-        const single = flowFromStages([["custom"]]);
-        setFlow(single);
-        setSel({ kind: "node", id: single.nodes.find((n) => n.kind === "step")!.id });
-        setReady(true);
-        setFitTick((n) => n + 1);
-        return;
-      }
+      const single = query.get("template") === "single";
+      if (single) draft.current = SINGLE_STORE;
+      let saved: Flow | null = null;
       try {
-        const saved = window.localStorage.getItem(STORE);
-        if (saved) setFlow(JSON.parse(saved) as Flow);
+        saved = JSON.parse(window.localStorage.getItem(draft.current!) ?? "null") as Flow | null;
       } catch { /* a missing or corrupt draft just means a blank canvas */ }
+      if (saved) setFlow(saved);
+      else if (single) {
+        const next = flowFromStages([["custom"]]);
+        setFlow(next);
+        setSel({ kind: "node", id: next.nodes.find((n) => n.kind === "step")!.id });
+      }
       setReady(true);
       setFitTick((n) => n + 1);
     }
@@ -96,9 +99,8 @@ export default function Builder() {
   }, [agentById, ready]);
 
   useEffect(() => {
-    // Editing an agent or building a request leaves the new-agent draft alone.
-    if (!ready || fromId.current || fromRequest.current) return;
-    try { window.localStorage.setItem(STORE, JSON.stringify(flow)); } catch { /* storage can be unavailable */ }
+    if (!ready || !draft.current) return;
+    try { window.localStorage.setItem(draft.current, JSON.stringify(flow)); } catch { /* storage can be unavailable */ }
   }, [flow, ready]);
 
   // Frame everything on the canvas, as Excalidraw's "zoom to fit" does.
@@ -272,7 +274,7 @@ export default function Builder() {
       }
       if (publish) {
         await refreshAgents();
-        if (!fromId.current && !fromRequest.current) window.localStorage.removeItem(STORE);
+        if (draft.current) window.localStorage.removeItem(draft.current);
         router.push(`/agents#${encodeURIComponent(id)}`);
       } else {
         setNotice({ tone: "ok", text: `Draft of ${flow.name.trim()} saved.` });

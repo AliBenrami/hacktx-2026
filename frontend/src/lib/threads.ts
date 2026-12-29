@@ -3,7 +3,7 @@
 export type ThreadTool = { name: string; status?: string; input?: unknown; output?: unknown };
 export type ThreadMessage = { id: string; role: "user" | "assistant"; text: string; tools: ThreadTool[]; error?: string };
 export type ThreadFile = { id: string; name: string; content_type: string; size: number };
-export type ThreadPermission = { id: string; action: string; resources: string[]; metadata?: { input?: unknown } };
+export type ThreadPermission = { id: string; action: string; resources: string[]; metadata?: { input?: unknown; files?: { file: string; patch: string }[] } };
 export type Thread = { id: string; title?: string; busy: boolean; error?: string; messages: ThreadMessage[]; files?: ThreadFile[]; permissions?: ThreadPermission[] };
 export type ThreadRef = { id: string; title: string; at: number };
 

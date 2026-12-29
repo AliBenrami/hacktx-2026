@@ -67,9 +67,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     void endSession().then(() => router.replace(`/sign-in?next=${encodeURIComponent(pathname)}`));
   }, [router, pathname]);
 
+  // Answers can arrive out of order; an older one must not undo a newer one.
+  const asked = useRef(0);
+  const applied = useRef(0);
   const refresh = useCallback(async () => {
+    const turn = ++asked.current;
     try {
       const next = await loadRuns(agentsRef.current);
+      if (turn < applied.current) return;
+      applied.current = turn;
       setRuns(next.runs);
       setWaiting(next.waiting);
       setServiceError(null);

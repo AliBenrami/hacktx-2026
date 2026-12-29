@@ -3,3 +3,5 @@
 .input dt { color: var(--ink-3); font: 400 12px/1.6 var(--mono); }
 .input dd { margin: 0; color: var(--ink); font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (max-width: 720px) { .input div { grid-template-columns: 1fr; gap: 2px; } }
+.files div { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+.files dd { font: 400 12px/1.6 var(--mono); }
