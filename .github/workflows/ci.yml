@@ -1,0 +1,90 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  api:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres: &postgres
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: ubuntu
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U ubuntu" --health-interval 2s --health-timeout 5s --health-retries 15
+    env:
+      PGHOST: 127.0.0.1
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.25"
+          cache-dependency-path: go.sum
+      - run: go vet ./...
+      - run: go test -race -p 2 ./...
+
+  agents:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: agents
+    services:
+      postgres: *postgres
+    env:
+      PGHOST: 127.0.0.1
+      PGUSER: ubuntu
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.25"
+          cache-dependency-path: agents/go.sum
+      - run: go vet ./...
+      - run: go test -race ./...
+      - name: Apply the agent migrations twice
+        run: |
+          createdb nmc3_agent_test
+          psql -q -v ON_ERROR_STOP=1 -d nmc3_agent_test -c 'CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN;'
+          for pass in 1 2; do
+            for file in db/migrations/*.sql; do
+              psql -q -v ON_ERROR_STOP=1 -d nmc3_agent_test -f "$file"
+            done
+          done
+      - name: Test the Postgres stores
+        # One package at a time: the durable test applies migrations itself.
+        run: go test -count=1 -p 1 ./internal/definitions ./internal/store ./internal/context ./internal/policy ./internal/durable
+        env:
+          NMC3_TEST_DATABASE_URL: &db postgresql://ubuntu@127.0.0.1:5432/nmc3_agent_test
+          NMC3_PASS3_DATABASE_URL: *db
+          NMC3_PASS5_DATABASE_URL: *db
+          NMC3_POLICY_TEST_DATABASE_URL: *db
+
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npx tsc --noEmit
+      - run: npm run build

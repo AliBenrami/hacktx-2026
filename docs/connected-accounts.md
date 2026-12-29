@@ -1,8 +1,24 @@
 # Connecting personal accounts
 
-Employees sign in to NMC3 first, open **Tools**, and choose **Connect Google Drive**, **Connect Notion**, **Connect Slack**, or **Connect with token** under GitHub. Provider account linking is separate from the Supabase login used to access NMC3. The server's OAuth client credentials identify this application; each employee authorizes their own account.
+Employees sign in to NMC3 first, open **Tools**, and connect the accounts their agents need. Provider account linking is separate from the Supabase login used to access NMC3. The server's OAuth client credentials identify this application; each employee authorizes their own account.
 
 After consent, Tools shows the account email or workspace name and offers **Test connection**, **Reconnect**, and **Disconnect**. The test verifies account access without reading documents. Disconnect removes the app's local credentials; provider-side revocation remains available from the provider's account settings.
+
+## Connectors
+
+| Connector | Connect with | Reads | Writes, after approval |
+| --- | --- | --- | --- |
+| GitHub | Sign-in or personal access token | Repositories, code, files, issues, pull requests, commits, checks | Open issue, comment |
+| Linear | Personal API key | Issues, teams | Create issue, comment |
+| GitLab | Token with `read_api` | Projects, files, issues, merge requests, pipelines | None |
+| Sentry | Token with `org:read` and `event:read` | Organizations, error issues, latest stack trace | None |
+| Web search | Tavily API key | Search results with sources | None |
+| Web pages | No account | Any public page as text | None |
+| Google Drive, Notion, Slack | Sign-in, set up below | See each section | None |
+
+A token is checked against the provider before it is saved, so a bad one is refused on the Tools page. A write holds the run until the person who started it, or an administrator, approves the exact text shown on the run page. GitHub writes also need a token with Issues write access.
+
+To add a connector, add its pack to `agents/internal/toolpacks/packs.go` and its calls beside it. The Tools page and the builder read the list from the service. Mark a tool `Writes: true` and it asks first.
 
 ## Notion setup
 
@@ -90,7 +106,7 @@ The guarded application proxy supplies the employee and organization IDs. Accoun
 
 Pending OAuth attempts are persisted for ten minutes, tied to the initiating employee and a callback-browser cookie, and consumed once. This lets a sign-in survive an agent API restart. Older links created before this implementation must be replaced by a fresh connection attempt.
 
-New OpenCode sessions use an isolated configuration location per employee. Their tools process receives the corresponding credential directory, without secrets in prompts or configuration. Threads support connected-account tools, catalog search, file reads, and web tools. Shell commands, edits, and grep require the per-call permission decision in the Threads UI. Subagent calls and reads of environment files, connection credentials, OAuth state, and OpenCode service registration remain denied. Opening or sending to another employee's thread is refused. Previously unowned threads must be recreated to use personal connections.
+New OpenCode sessions use an isolated configuration location per employee. Their tools process receives the corresponding credential directory, without secrets in prompts or configuration. Threads support connected-account tools, catalog search, file reads, and web tools. Shell commands, edits and grep are limited to administrators and operators, and each call needs a decision in the Threads UI. Subagent calls and reads of environment files, connection credentials, OAuth state, and OpenCode service registration remain denied. Opening or sending to another employee's thread is refused. Previously unowned threads must be recreated to use personal connections.
 
 Custom MCP servers now emit newline-delimited JSON; they continue accepting old framed input for compatibility. Catalog specialists use `catalog_search`, rather than direct catalog file reads.
 

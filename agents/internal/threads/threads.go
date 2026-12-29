@@ -93,15 +93,20 @@ type Handler struct {
 	agent   string
 	model   string
 
-	mu    sync.Mutex
-	busy  map[string]context.CancelFunc
-	fails map[string]string
+	mu   sync.Mutex
+	busy map[string]context.CancelFunc
+	// stops counts interrupts under way. A stopped turn stays busy until they
+	// are done, so they cannot reach the next one.
+	stops   map[string]int
+	stopped *sync.Cond
+	fails   map[string]string
 }
 
 // New returns a handler. agent names the opencode.jsonc profile and model is
 // the default "provider/model" selector.
 func New(backend Backend, workdir, agent, model string, stores ...Store) *Handler {
-	h := &Handler{backend: backend, workdir: workdir, agent: agent, model: model, busy: map[string]context.CancelFunc{}, fails: map[string]string{}}
+	h := &Handler{backend: backend, workdir: workdir, agent: agent, model: model, busy: map[string]context.CancelFunc{}, fails: map[string]string{}, stops: map[string]int{}}
+	h.stopped = sync.NewCond(&h.mu)
 	if len(stores) > 0 {
 		h.store = stores[0]
 	}
@@ -353,7 +358,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	if title == "" {
 		title = "Thread"
 	}
-	session, err := h.backend.CreateSession(r.Context(), h.workdir, title, h.agent, provider, modelID)
+	session, err := h.backend.CreateSession(r.Context(), h.workdir, title, h.profile(r), provider, modelID)
 	if err != nil {
 		log.Printf("create thread: %v", err)
 		fail(w, http.StatusBadGateway, contracts.ErrInternal, "could not start a thread")
@@ -368,6 +373,24 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	}
 	thread.Files = []Attachment{}
 	write(w, http.StatusCreated, thread)
+}
+
+// mayUseMachine limits shell and file edits, which act on the server itself, to
+// the roles that run it.
+func mayUseMachine(r *http.Request) bool {
+	for _, role := range strings.Split(r.Header.Get("X-NMC3-Roles"), ",") {
+		if role = strings.TrimSpace(role); role == "operator" || role == "administrator" {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *Handler) profile(r *http.Request) string {
+	if mayUseMachine(r) {
+		return h.agent + "-operator"
+	}
+	return h.agent
 }
 
 func (h *Handler) get(w http.ResponseWriter, r *http.Request, id string) {
@@ -564,7 +587,7 @@ func (h *Handler) send(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), turnTimeout)
 	h.mu.Lock()
-	if _, running := h.busy[id]; running {
+	if _, running := h.busy[id]; running || h.stops[id] > 0 {
 		h.mu.Unlock()
 		cancel()
 		fail(w, http.StatusConflict, errBusy, "the thread is still answering")
@@ -596,6 +619,9 @@ func (h *Handler) send(w http.ResponseWriter, r *http.Request, id string) {
 			err = h.backend.Wait(ctx, id)
 		}
 		h.mu.Lock()
+		for h.stops[id] > 0 {
+			h.stopped.Wait()
+		}
 		delete(h.busy, id)
 		if err != nil && !errors.Is(err, context.Canceled) {
 			h.fails[id] = "The agent could not finish this turn."
@@ -622,7 +648,21 @@ func (h *Handler) interrupt(w http.ResponseWriter, r *http.Request, id string) {
 			return
 		}
 	}
-	if err := h.backend.Interrupt(r.Context(), id); err != nil {
+	// The turn may still be waiting to send its prompt, which OpenCode cannot stop.
+	h.mu.Lock()
+	if cancel, ok := h.busy[id]; ok {
+		cancel()
+	}
+	h.stops[id]++
+	h.mu.Unlock()
+	err := h.backend.Interrupt(r.Context(), id)
+	h.mu.Lock()
+	if h.stops[id]--; h.stops[id] == 0 {
+		delete(h.stops, id)
+	}
+	h.stopped.Broadcast()
+	h.mu.Unlock()
+	if err != nil {
 		fail(w, http.StatusBadGateway, contracts.ErrInternal, "could not stop the thread")
 		return
 	}
@@ -641,6 +681,17 @@ func (h *Handler) pendingPermissions(ctx context.Context, id string) []opencode.
 		return nil
 	}
 	return requests
+}
+
+// onConnectedAccount reports whether a pending request is for a tool that acts
+// through the caller's own connected accounts.
+func (h *Handler) onConnectedAccount(ctx context.Context, id, requestID string) bool {
+	for _, request := range h.pendingPermissions(ctx, id) {
+		if request.ID == requestID {
+			return strings.HasPrefix(request.Action, "tools_")
+		}
+	}
+	return false
 }
 
 func (h *Handler) replyPermission(w http.ResponseWriter, r *http.Request, id, requestID string) {
@@ -662,6 +713,12 @@ func (h *Handler) replyPermission(w http.ResponseWriter, r *http.Request, id, re
 	}
 	if req.Decision != "once" && req.Decision != "reject" {
 		fail(w, http.StatusBadRequest, contracts.ErrInvalidInput, "decision must be once or reject")
+		return
+	}
+	// A thread keeps the profile it was created with, so one that predates the
+	// role split, or outlives a role change, can still ask for the shell.
+	if req.Decision == "once" && !mayUseMachine(r) && !h.onConnectedAccount(r.Context(), id, requestID) {
+		fail(w, http.StatusForbidden, contracts.ErrToolNotAllowed, "only an operator or administrator can approve this")
 		return
 	}
 	backend, ok := h.backend.(interface {

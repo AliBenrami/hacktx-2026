@@ -15,3 +15,9 @@
 .table a:hover { color: var(--ink); text-decoration: underline; }
 .r { text-align: right !important; }
 .task { max-width: 340px; overflow: hidden; text-overflow: ellipsis; color: var(--ink) !important; }
+.waiting { border-color: var(--warn); background: var(--warn-soft); }
+.waiting a { display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px; padding: 13px 20px; }
+.waiting a + a { border-top: 1px solid var(--line); }
+.waiting a:hover b { text-decoration: underline; }
+.waiting b { color: var(--ink); font-weight: 500; }
+.waiting span { font-size: 12px; }

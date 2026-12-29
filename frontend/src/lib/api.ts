@@ -1,13 +1,5 @@
 import { readToken } from "@/product/api";
 
-export async function apiGet<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`/api${path}`, init);
-  if (!response.ok) throw new Error(`API request failed (${response.status})`);
-  return response.json() as Promise<T>;
-}
-
-export type HelloResponse = { message: string };
-
 export type RunState = "PENDING" | "RUNNING" | "SUCCEEDED" | "FAILED" | "CANCELLED";
 export interface RunError { code: string; message: string }
 export interface Invocation {
@@ -24,6 +16,8 @@ export interface AgentRun {
     output?: unknown; error?: RunError; started_at?: string; finished_at?: string }[];
   created_at: string; updated_at: string;
 }
+/** A tool call the run is holding until someone answers it. */
+export interface RunApproval { id: string; run_id: string; agent_id: string; tool_id: string; input?: unknown; requested_at: string }
 export interface RunEvent {
   sequence: number; run_id: string; invocation_id?: string; type: string;
   timestamp: string; data?: unknown;
@@ -42,7 +36,7 @@ export class AgentRequestError extends Error {
   }
 }
 
-async function agentRequest<T>(path: string, init?: RequestInit): Promise<T> {
+export async function agentRequest<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
   const token = readToken();
   if (token) headers.set("Authorization", `Bearer ${token}`);
@@ -57,9 +51,14 @@ export const agentApi = {
   start: (request: StartRequest) => agentRequest<{ run_id: string; state: RunState }>("/agent-runs", {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request),
   }),
-  run: (id: string) => agentRequest<{ run: AgentRun }>(`/agent-runs/${encodeURIComponent(id)}`),
+  run: (id: string) => agentRequest<{ run: AgentRun; pending_approvals?: RunApproval[]; can_decide?: boolean }>(`/agent-runs/${encodeURIComponent(id)}`),
   events: (id: string, after = 0) => agentRequest<{ run_id: string; events: RunEvent[] }>(`/agent-runs/${encodeURIComponent(id)}/events?after=${after}`),
   agents: () => agentRequest<{ agents: { id: string; version: string; name: string }[] }>("/agents"),
-  list: () => agentRequest<{ runs: AgentRun[] }>("/agent-runs"),
+  /** `pending_approvals` holds only the calls the signed-in person may answer. */
+  list: () => agentRequest<{ runs: AgentRun[]; pending_approvals?: RunApproval[] }>("/agent-runs"),
+  decide: (run: string, approval: string, decision: "approve" | "reject") => agentRequest<{ id: string }>(
+    `/agent-runs/${encodeURIComponent(run)}/approvals/${encodeURIComponent(approval)}`,
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ decision }) },
+  ),
   cancel: (id: string) => agentRequest<{ status: string }>(`/agent-runs/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
 };

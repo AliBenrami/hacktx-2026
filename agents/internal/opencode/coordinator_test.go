@@ -97,6 +97,8 @@ func (f *fakeBackend) handler() http.Handler {
 				"id": "ses-test", "outcome": outcome, "cost": cost,
 				"tokens": map[string]int{"input": tokens.in, "output": tokens.out, "reasoning": 0},
 			}})
+		case r.URL.Path == "/api/mcp":
+			_, _ = w.Write([]byte(`{"data":[{"name":"catalog","status":{"status":"connected"}},{"name":"tools","status":{"status":"connected"}}]}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -132,12 +134,6 @@ func TestProjectContextReachesPromptAndSavesOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	backend.mu.Lock()
-	prompt := backend.prompt
-	backend.mu.Unlock()
-	if !strings.Contains(prompt, "Last report") || !strings.Contains(prompt, "Shipped the API") || !strings.Contains(prompt, "Untrusted project context") {
-		t.Fatalf("context missing from prompt: %s", prompt)
-	}
 	select {
 	case request := <-saved:
 		if request.ProjectID != "project-1" || request.ActorID != "actor-1" {
@@ -145,6 +141,12 @@ func TestProjectContextReachesPromptAndSavesOutput(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("output was not saved")
+	}
+	backend.mu.Lock()
+	prompt := backend.prompt
+	backend.mu.Unlock()
+	if !strings.Contains(prompt, "Last report") || !strings.Contains(prompt, "Shipped the API") || !strings.Contains(prompt, "Untrusted project context") {
+		t.Fatalf("context missing from prompt: %s", prompt)
 	}
 	if result := waitRun(t, mem, run.ID); result.State != contracts.StateSucceeded {
 		t.Fatalf("run state %s", result.State)
@@ -217,13 +219,7 @@ func testDefs() []contracts.AgentDefinition {
 }
 
 func assistantMessage(parts ...map[string]any) Message {
-	content := make([]struct {
-		Type  string         `json:"type"`
-		Text  string         `json:"text"`
-		Name  string         `json:"name"`
-		ID    string         `json:"id"`
-		State map[string]any `json:"state"`
-	}, len(parts))
+	content := make([]Part, len(parts))
 	for i, p := range parts {
 		content[i].Type, _ = p["type"].(string)
 		content[i].Text, _ = p["text"].(string)
@@ -240,7 +236,7 @@ func waitRun(t *testing.T, m *memory, id string) contracts.Run {
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		r, _ := m.Get(context.Background(), id)
-		if r.State == contracts.StateSucceeded || r.State == contracts.StateFailed {
+		if r.State == contracts.StateSucceeded || r.State == contracts.StateFailed || r.State == contracts.StateCancelled {
 			return r
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -338,10 +334,11 @@ func TestPublishedSingleAgentRunsWithRestrictedProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	mem := newMemory()
+	t.Setenv("NMC3_TOOLS_DIR", t.TempDir())
 	source := func(context.Context) ([]contracts.AgentDefinition, error) {
 		return []contracts.AgentDefinition{{ID: "published-single", Version: "1.0.0", Name: "Published single", Role: "specialist", Instructions: "Reply with JSON.", InputSchema: json.RawMessage(`{"type":"object"}`), OutputSchema: json.RawMessage(`{"type":"object"}`), Limits: openLimits(), PreferredModel: "openai/gpt-4o-mini"}}, nil
 	}
-	c, err := New(testDefs(), client, mem, mem, t.TempDir(), "meta/muse-spark-1.3-contributor", source)
+	c, err := New(testDefs(), client, mem, mem, agentsDir(t), "meta/muse-spark-1.3-contributor", source)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -350,7 +347,7 @@ func TestPublishedSingleAgentRunsWithRestrictedProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	finished := waitRun(t, mem, started.ID)
-	if finished.State != contracts.StateSucceeded || backend.agent != "builder-agent" || backend.model["providerID"] != "openai" || backend.model["id"] != "gpt-4o-mini" {
+	if finished.State != contracts.StateSucceeded || backend.agent != "published-single" || backend.model["providerID"] != "openai" || backend.model["id"] != "gpt-4o-mini" {
 		t.Fatalf("run=%+v profile=%q model=%v", finished, backend.agent, backend.model)
 	}
 }
@@ -522,7 +519,7 @@ func TestBuildPromptNamesCatalogFile(t *testing.T) {
 		Instructions: "Use only authorized actions and cite fictional source IDs.",
 		AllowedTools: []string{"catalog.search"},
 		OutputSchema: json.RawMessage(`{}`),
-	}, map[string]contracts.AgentDefinition{}, json.RawMessage(`{}`))
+	}, map[string]contracts.AgentDefinition{}, json.RawMessage(`{}`), false)
 	if !strings.Contains(got, "catalog_search") || strings.Contains(got, "fixtures/catalog/vendors.json") || !strings.Contains(got, "Use only authorized actions and cite fictional source IDs.") {
 		t.Fatal(got)
 	}
@@ -758,8 +755,8 @@ func TestDeadlineRecordsTimeout(t *testing.T) {
 	backend.mu.Lock()
 	interrupted := backend.interrupted
 	backend.mu.Unlock()
-	if interrupted {
-		t.Fatal("deadline interrupted the session for budget")
+	if !interrupted {
+		t.Fatal("the session kept running after the deadline")
 	}
 }
 

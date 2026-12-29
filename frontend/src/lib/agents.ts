@@ -69,13 +69,36 @@ function fromSpec(spec: WireSpec, state: string): AgentDef {
   };
 }
 
-/** True when the agent's input schema accepts a free-text `task`. */
-export const takesTask = (a: AgentDef) => a.input.includes('"task"');
+export type InputField = { name: string; type: string; options: string[]; required: boolean };
+
+/** The fields an agent's input schema asks for, in schema order with required ones first. */
+export function inputFields(a: AgentDef): InputField[] {
+  try {
+    const schema = JSON.parse(a.input) as { properties?: Record<string, { type?: string; enum?: unknown[] }>; required?: string[] };
+    const required = new Set(schema.required ?? []);
+    return Object.entries(schema.properties ?? {})
+      .map(([name, p]) => ({ name, type: p.type ?? "string", options: (p.enum ?? []).map(String), required: required.has(name) }))
+      .sort((x, y) => Number(y.required) - Number(x.required));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Agents a person can start from the console. The ones with `repo.*` tools need
+ * the repository scope that only GitHub rules and automations carry.
+ */
+export const startable = (a: AgentDef) => inputFields(a).length > 0 && !a.tools.some((t) => t.startsWith("repo."));
 
 /**
  * Agents known to the service. Published definitions carry the full spec; when
  * the definitions API is not mounted, only the roster (id, version, name) exists.
  */
+const published = new Map<string, AgentDef>();
+
+/** One exact published version, which may be older than the one in the roster. */
+export const agentAt = (id: string, version: string) => published.get(`${id}@${version}`);
+
 export async function loadAgents(): Promise<AgentDef[]> {
   const headers = new Headers();
   const token = readToken();
@@ -83,8 +106,10 @@ export async function loadAgents(): Promise<AgentDef[]> {
   const res = await fetch("/agent-api/definitions", { cache: "no-store", headers });
   if (res.ok) {
     const body = (await res.json()) as { definitions?: WireDefinition[] };
-    const published = (body.definitions ?? []).filter((d) => d.state === "published" || d.state === undefined);
-    const latest = latestVersions(published);
+    const versions = (body.definitions ?? []).filter((d) => d.state === "published" || d.state === undefined);
+    const latest = latestVersions(versions);
+    published.clear();
+    for (const d of versions) published.set(`${d.spec.id}@${d.spec.version}`, fromSpec(d.spec, d.state ?? "published"));
     if (latest.length) return latest.map((d) => fromSpec(d.spec, d.state ?? "published"));
   }
   if (res.status === 401) throw new AgentRequestError("Session expired", 401);

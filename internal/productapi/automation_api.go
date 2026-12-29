@@ -91,11 +91,11 @@ func (s *Server) createAutomation(w http.ResponseWriter, r *http.Request, ctx co
 			return 0, nil, err
 		}
 	}
-	if input.AgentID == "github-repo-reviewer" && input.GitHubBindingID == "" {
+	if input.AgentID == githubReviewer && input.GitHubBindingID == "" {
 		return 0, nil, platform.Fail(http.StatusBadRequest, "invalid_input", "Choose a GitHub repository for the reviewer")
 	}
 	if input.GitHubBindingID != "" {
-		if input.ProjectID == "" || !projectUUID.MatchString(input.GitHubBindingID) || input.AgentID != "github-repo-reviewer" || input.AgentVersion != "1.0.0" {
+		if input.ProjectID == "" || !projectUUID.MatchString(input.GitHubBindingID) || input.AgentID != githubReviewer || input.AgentVersion != githubReviewerVersion {
 			return 0, nil, platform.Fail(http.StatusBadRequest, "invalid_input", "Choose a project repository and the GitHub reviewer")
 		}
 		var bound bool

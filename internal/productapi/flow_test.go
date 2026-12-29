@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/khangdoan514/hacktx-2026/internal/organization"
@@ -113,6 +114,19 @@ func TestEmployeeJourney(t *testing.T) {
 	status, _ = call(t, app.URL, bao, http.MethodPost, "/api/v1/requests/"+created.ID+"/approvals", map[string]any{"reviewer_id": organization.BaoID})
 	if status != http.StatusForbidden {
 		t.Fatalf("self approval %d", status)
+	}
+	var members struct {
+		Items []organization.Member `json:"items"`
+	}
+	must(t, app.URL, bao, http.MethodGet, "/api/v1/members", nil, &members)
+	reviewers := []string{}
+	for _, member := range members.Items {
+		if slices.Contains(member.Roles, "release_approver") {
+			reviewers = append(reviewers, member.UserID)
+		}
+	}
+	if !slices.Contains(reviewers, organization.CamID) || slices.Contains(reviewers, organization.BaoID) {
+		t.Fatalf("release approvers %v", reviewers)
 	}
 	var approval struct {
 		ID      string `json:"id"`

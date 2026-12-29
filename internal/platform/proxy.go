@@ -11,6 +11,9 @@ const (
 	EmailHeader    = "X-NMC3-Email"
 	TenantHeader   = "X-NMC3-Tenant"
 	RolesHeader    = "X-NMC3-Roles"
+	// WorkerHeader marks a call from the application's own workers, which act
+	// for no employee. A call with neither is refused.
+	WorkerHeader = "X-NMC3-Worker"
 )
 
 // InternalToken is the shared secret between cmd/api and the agent process.

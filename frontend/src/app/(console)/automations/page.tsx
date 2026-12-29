@@ -4,6 +4,7 @@ import Link from "next/link";
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import PageHeader from "@/components/shell/PageHeader";
 import { useStore } from "@/lib/store";
+import { inputFields } from "@/lib/agents";
 import type { AgentDef } from "@/lib/types";
 import { nmc } from "@/product/nmc3/client";
 import s from "./automations.module.css";
@@ -17,13 +18,13 @@ type GitHubBinding = { id: string; full_name: string; branch: string | null; ena
 const days = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const showTime = (value?: string) => value ? new Date(value).toLocaleString() : "—";
 const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-function promptField(agent: AgentDef): "task" | "question" | null {
-  try {
-    const schema = JSON.parse(agent.input) as { properties?: Record<string, unknown> };
-    if (schema.properties?.task) return "task";
-    if (schema.properties?.question) return "question";
-  } catch { /* A roster entry has no published input schema. */ }
-  return null;
+/** The free-text field a schedule fills in. An agent that requires anything else cannot be scheduled. */
+function promptField(agent: AgentDef): string | null {
+  const fields = inputFields(agent);
+  const field = fields.find((f) => f.name === "task" || f.name === "question");
+  if (!field) return null;
+  // The reviewer's repository fields are filled in from the chosen repository.
+  return agent.id === "github-repo-reviewer" || fields.every((f) => !f.required || f === field) ? field.name : null;
 }
 
 export default function AutomationsPage() {

@@ -1,6 +1,7 @@
 package toolpacks
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,6 +25,11 @@ type Runner struct {
 	DriveAPI      string
 	NotionAPI     string
 	SlackAPI      string
+	LinearAPI     string
+	GitLabAPI     string
+	SentryAPI     string
+	TavilyAPI     string
+	WebClient     *http.Client // public addresses only; see web.go
 	AppAPIURL     string
 	InternalToken string
 }
@@ -32,13 +38,39 @@ func NewRunner(store *Store) *Runner {
 	return &Runner{
 		Store:         store,
 		Client:        &http.Client{Timeout: 20 * time.Second},
-		GitHubAPI:     "https://api.github.com",
+		GitHubAPI:     serviceURL("GITHUB_API_URL", "https://api.github.com"),
 		DriveAPI:      "https://www.googleapis.com/drive/v3",
 		NotionAPI:     "https://api.notion.com/v1",
 		SlackAPI:      "https://slack.com/api",
+		LinearAPI:     "https://api.linear.app/graphql",
+		GitLabAPI:     serviceURL("GITLAB_URL", "https://gitlab.com") + "/api/v4",
+		SentryAPI:     serviceURL("SENTRY_URL", "https://sentry.io") + "/api/0",
+		TavilyAPI:     "https://api.tavily.com",
+		WebClient:     publicClient(),
 		AppAPIURL:     os.Getenv("NMC3_APP_API_URL"),
-		InternalToken: os.Getenv("NMC3_INTERNAL_TOKEN"),
+		InternalToken: internalToken(),
 	}
+}
+
+// ServiceURLs are the settings that point a pack at a self-hosted service. The
+// tools server runs apart from this process, so they are passed on to it.
+var ServiceURLs = []string{"GITHUB_API_URL", "GITLAB_URL", "SENTRY_URL"}
+
+// serviceURL reads one of ServiceURLs.
+func serviceURL(key, fallback string) string {
+	if v := strings.TrimRight(os.Getenv(key), "/"); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func internalToken() string {
+	if path := os.Getenv("NMC3_INTERNAL_TOKEN_FILE"); path != "" {
+		if b, err := os.ReadFile(path); err == nil {
+			return strings.TrimSpace(string(b))
+		}
+	}
+	return os.Getenv("NMC3_INTERNAL_TOKEN")
 }
 
 // ErrNotConnected is returned when a pack has no credential.
@@ -69,21 +101,31 @@ func (r *Runner) Call(ctx context.Context, packID, tool string, args json.RawMes
 		}
 	}
 	a := arguments(in)
-	if packID == "repo" {
+	switch packID {
+	case "repo":
 		return r.repository(ctx, tool, a)
+	case "web":
+		return r.readPage(ctx, a)
 	}
 	cred, err := r.credential(ctx, packID)
 	if err != nil {
 		return nil, err
 	}
-	if packID == "github" {
+	switch packID {
+	case "github":
 		return r.github(ctx, cred, tool, a)
-	}
-	if packID == "notion" {
+	case "notion":
 		return r.notion(ctx, cred, tool, a)
-	}
-	if packID == "slack" {
+	case "slack":
 		return r.slack(ctx, cred, tool, a)
+	case "linear":
+		return r.linear(ctx, cred.AccessToken, tool, a)
+	case "gitlab":
+		return r.gitlab(ctx, cred.AccessToken, tool, a)
+	case "sentry":
+		return r.sentry(ctx, cred.AccessToken, tool, a)
+	case "tavily":
+		return r.tavily(ctx, cred.AccessToken, a)
 	}
 	return r.drive(ctx, cred, tool, a)
 }
@@ -98,6 +140,14 @@ func (r *Runner) account(ctx context.Context, pack, token string) (string, error
 		return r.NotionAccount(ctx, token)
 	case "slack":
 		return r.SlackAccount(ctx, token)
+	case "linear":
+		return r.linearAccount(ctx, token)
+	case "gitlab":
+		return r.gitlabAccount(ctx, token)
+	case "sentry":
+		return r.sentryAccount(ctx, token)
+	case "tavily":
+		return r.tavilyAccount(ctx, token)
 	default:
 		return "", fmt.Errorf("unknown account provider")
 	}
@@ -165,11 +215,35 @@ func (r *Runner) getJSON(ctx context.Context, rawURL, token string, headers map[
 }
 
 func (r *Runner) get(ctx context.Context, rawURL, token string, headers map[string]string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	return r.request(ctx, http.MethodGet, rawURL, "Bearer "+token, headers, nil)
+}
+
+// postJSON sends a JSON body with a bearer token and decodes the answer.
+func (r *Runner) postJSON(ctx context.Context, rawURL, token string, headers map[string]string, in, out any) error {
+	body, err := r.request(ctx, http.MethodPost, rawURL, "Bearer "+token, headers, in)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(body, out)
+}
+
+func (r *Runner) request(ctx context.Context, method, rawURL, authorization string, headers map[string]string, in any) ([]byte, error) {
+	var payload io.Reader
+	if in != nil {
+		b, err := json.Marshal(in)
+		if err != nil {
+			return nil, err
+		}
+		payload = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, rawURL, payload)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Authorization", authorization)
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}

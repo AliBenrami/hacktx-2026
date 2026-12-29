@@ -174,7 +174,8 @@ func (w *AutomationWorker) dispatch(ctx context.Context, id string) {
 		return
 	}
 	if job.GitHubBindingID != nil {
-		if job.ProjectID == nil || job.AgentID != "github-repo-reviewer" || job.AgentVersion != "1.0.0" {
+		job.AgentVersion = githubReviewerVersion
+		if job.ProjectID == nil || job.AgentID != githubReviewer {
 			w.finishDispatch(ctx, id, "", fmt.Errorf("GitHub automation has an invalid agent or project"), false, job.Attempts)
 			return
 		}
@@ -212,7 +213,7 @@ func (w *AutomationWorker) dispatch(ctx context.Context, id string) {
 			return
 		}
 		job.Input, _ = json.Marshal(map[string]string{"question": question.Question, "repository": repository, "branch": branch, "scope": scope})
-	} else if job.AgentID == "github-repo-reviewer" {
+	} else if job.AgentID == githubReviewer {
 		w.finishDispatch(ctx, id, "", fmt.Errorf("GitHub reviewer has no repository binding"), false, job.Attempts)
 		return
 	}
@@ -320,6 +321,7 @@ func (w *AutomationWorker) reconcile(ctx context.Context) error {
 			continue
 		}
 		request.Header.Set(platform.InternalHeader, platform.InternalToken())
+		request.Header.Set(platform.WorkerHeader, "1")
 		response, err := w.Client.Do(request)
 		if err != nil {
 			continue

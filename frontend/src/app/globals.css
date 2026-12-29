@@ -1,6 +1,3 @@
-@import "tailwindcss/theme.css";
-@import "tailwindcss/utilities.css";
-
 /* Design tokens and shared primitives. Component styles live in *.module.css next to each component. */
 
 /* Light values on bare :root; both dark blocks below must stay identical. */

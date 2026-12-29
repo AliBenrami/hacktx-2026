@@ -145,6 +145,46 @@ func Me(ctx context.Context, tx pgx.Tx, actor platform.Actor) (Profile, error) {
 	return profile, rows.Err()
 }
 
+// Member is what one employee may see of another: enough to address work to them.
+type Member struct {
+	UserID string   `json:"user_id"`
+	Name   string   `json:"display_name"`
+	Roles  []string `json:"roles"`
+}
+
+// Members lists the active employees and their roles.
+func Members(ctx context.Context, tx pgx.Tx, actor platform.Actor) ([]Member, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT employee.user_id::text, employee.display_name,
+		       COALESCE(array_agg(role.role_code ORDER BY role.role_code) FILTER (WHERE role.role_code IS NOT NULL), '{}')
+		FROM app.employees AS employee
+		JOIN app.org_memberships AS membership
+		  ON membership.user_id = employee.user_id
+		 AND membership.organization_id = employee.organization_id
+		 AND membership.status = 'active'
+		LEFT JOIN app.role_grants AS role
+		  ON role.user_id = employee.user_id
+		 AND role.organization_id = employee.organization_id
+		 AND role.status = 'active'
+		WHERE employee.organization_id = $1 AND employee.status = 'active'
+		GROUP BY employee.user_id, employee.display_name
+		ORDER BY employee.display_name
+	`, actor.OrgID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Member{}
+	for rows.Next() {
+		var item Member
+		if err := rows.Scan(&item.UserID, &item.Name, &item.Roles); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
 func Directory(ctx context.Context, tx pgx.Tx) (map[string]any, error) {
 	var name string
 	if err := tx.QueryRow(ctx, `SELECT name FROM app.organizations WHERE id = $1`, platform.OrgID).Scan(&name); err != nil {

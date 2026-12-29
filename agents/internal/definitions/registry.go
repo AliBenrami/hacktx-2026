@@ -99,8 +99,7 @@ func (r *Registry) Close() {
 	}
 }
 
-// seed registers catalog.search and the built-in GitHub and Google Drive pack
-// tools, so a definition can list them in allowed_tools.
+// seed registers catalog.search and the built-in tool packs, so a definition can list them in allowed_tools.
 func (r *Registry) seed(ctx context.Context) error {
 	if err := r.RegisterTool(ctx, builtinCatalogTool()); err != nil {
 		return err
@@ -110,7 +109,7 @@ func (r *Registry) seed(ctx context.Context) error {
 			if err := r.RegisterTool(ctx, Tool{
 				ID: pack.ToolID(tool), Version: toolpacks.Version, Description: pack.Name + ": " + tool.Description,
 				InputSchema: tool.InputSchemaJSON(), OutputSchema: tool.OutputSchemaJSON(),
-				SideEffect: "READ_ONLY", TimeoutSeconds: 30,
+				SideEffect: tool.SideEffect(), TimeoutSeconds: 30,
 			}); err != nil {
 				return err
 			}

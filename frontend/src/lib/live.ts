@@ -1,11 +1,10 @@
-import { AgentRequestError, agentApi, type AgentRun, type RunEvent } from "@/lib/api";
-import type { AgentDef, Call, ErrorCode, EventType, Limits, Op, RunPlan, State, Turn } from "@/lib/types";
+import { AgentRequestError, agentApi, type AgentRun, type RunApproval, type RunEvent } from "@/lib/api";
+import { words } from "@/lib/format";
+import type { AgentDef, Call, EventType, Limits, Op, RunPlan, State, Turn } from "@/lib/types";
 
-const knownErrors = new Set<ErrorCode>([
-  "DELEGATION_DEPTH_EXCEEDED", "TOOL_NOT_ALLOWED", "BUDGET_EXCEEDED", "TIMEOUT", "OUTPUT_SCHEMA_INVALID",
-]);
 const EVENT_TYPES = new Set<EventType>([
   "RUN_STARTED", "AGENT_STARTED", "TOOL_STARTED", "TOOL_SUCCEEDED", "TOOL_FAILED", "DELEGATION_REJECTED",
+  "APPROVAL_REQUESTED", "APPROVAL_GRANTED", "APPROVAL_REJECTED",
   "AGENT_SUCCEEDED", "AGENT_FAILED", "RUN_SUCCEEDED", "RUN_FAILED", "RUN_CANCELLED",
 ]);
 const TERMINAL = new Set<State>(["SUCCEEDED", "FAILED", "CANCELLED"]);
@@ -19,8 +18,10 @@ const ms = (iso?: string) => {
 };
 
 export function taskOf(input: unknown): string {
-  if (input && typeof input === "object" && "task" in input && typeof (input as { task: unknown }).task === "string") {
-    return (input as { task: string }).task;
+  if (input && typeof input === "object") {
+    const fields = input as Record<string, unknown>;
+    const said = fields.task ?? fields.question ?? Object.values(fields).find((v) => typeof v === "string" && v);
+    if (typeof said === "string") return said;
   }
   return typeof input === "string" ? input : "Run";
 }
@@ -32,7 +33,7 @@ const text = (value: unknown) => (value === undefined || value === null ? "" : t
  * start and finish times the service stored; model turns come from
  * MODEL_SUCCEEDED events when `events` is given, else usage is one lump.
  */
-export function planFromRun(run: AgentRun, agents: AgentDef[], events?: RunEvent[]): RunPlan {
+export function planFromRun(run: AgentRun, agents: AgentDef[], events?: RunEvent[], held: { approvals?: RunApproval[]; canDecide?: boolean } = {}): RunPlan {
   const start = ms(run.created_at) ?? Date.now();
   const terminal = isTerminal(run.state);
   const end = ms(run.updated_at) ?? start;
@@ -51,18 +52,24 @@ export function planFromRun(run: AgentRun, agents: AgentDef[], events?: RunEvent
     if (inv.depth >= 1) ops.push({ at, k: "use", key: "delegations", delta: 1 });
     if (inv.state === "PENDING" || inv.state === "RUNNING") continue;
     const finish = Math.max(at, rel(inv.finished_at, durationMs));
-    ops.push({ at: finish, k: "agent", agent: inv.agent_id, st: inv.state, now: inv.state === "SUCCEEDED" ? "Done" : inv.state === "CANCELLED" ? "Cancelled" : inv.error?.code ?? inv.state });
+    ops.push({ at: finish, k: "agent", agent: inv.agent_id, st: inv.state, now: inv.state === "SUCCEEDED" ? "Done" : inv.state === "CANCELLED" ? "Cancelled" : words(inv.error?.code ?? inv.state) });
   }
 
+  const approvals = held.approvals ?? [];
   (run.tool_invocations ?? []).forEach((tool) => {
     const owner = agentOf.get(tool.agent_invocation_id) ?? run.agent_id;
     const at = rel(tool.started_at);
-    const done = Math.max(at, rel(tool.finished_at, at));
     const failed = Boolean(tool.error);
     calls.push({ id: tool.id, agent: owner, name: tool.tool_id, denied: failed, kind: tool.tool_id === "subagent" ? "delegate" : "tool" });
-    ops.push({ at, k: "call", call: tool.id, st: "RUNNING", text: "running…" });
+    ops.push({ at, k: "call", call: tool.id, st: "RUNNING", text: !tool.finished_at && approvals.some((a) => a.tool_id === tool.tool_id && a.agent_id === owner) ? "waiting for approval" : "running…" });
     ops.push({ at, k: "use", key: "tools", delta: 1 });
-    ops.push({ at: done, k: "call", call: tool.id, st: failed ? "BLOCKED" : "SUCCEEDED", text: failed ? tool.error?.code ?? "failed" : `${((done - at) / 1000).toFixed(1)}s` });
+    if (!tool.finished_at) {
+      // Still working, or cut off when the run stopped.
+      if (terminal) ops.push({ at: Math.max(at, durationMs), k: "call", call: tool.id, st: "BLOCKED", text: "stopped" });
+      return;
+    }
+    const done = Math.max(at, rel(tool.finished_at, at));
+    ops.push({ at: done, k: "call", call: tool.id, st: failed ? "BLOCKED" : "SUCCEEDED", text: failed ? words(tool.error?.code ?? "FAILED") : `${((done - at) / 1000).toFixed(1)}s` });
   });
 
   if (events) {
@@ -92,7 +99,7 @@ export function planFromRun(run: AgentRun, agents: AgentDef[], events?: RunEvent
       turns.push({ id: `${run.id}-usage`, agent: run.agent_id, n: 1, at: durationMs, ms: 0, system: "", input: taskOf(run.input), output: "", tokensIn: u.input_tokens, tokensOut: u.output_tokens, cost: u.cost_usd });
     }
   }
-  const code = run.error?.code;
+  for (const a of approvals) ops.push({ at: rel(a.requested_at), k: "agent", agent: a.agent_id, st: "RUNNING", now: "Needs your approval" });
   ops.sort((a, b) => a.at - b.at);
   return {
     id: run.id, agent: run.agent_id, task: taskOf(run.input),
@@ -102,22 +109,27 @@ export function planFromRun(run: AgentRun, agents: AgentDef[], events?: RunEvent
     model: run.model_id,
     usage: { tokensIn: run.usage?.input_tokens ?? 0, tokensOut: run.usage?.output_tokens ?? 0, cost: run.usage?.cost_usd ?? 0 },
     final: run.state,
-    error: code && knownErrors.has(code as ErrorCode) ? (code as ErrorCode) : undefined,
+    error: run.error?.code,
     errorDetail: run.error?.message,
     cancelledAt: run.state === "CANCELLED" ? start + durationMs : undefined,
+    approvals, canDecide: held.canDecide ?? false,
   };
 }
 
-export async function loadRuns(agents: AgentDef[]): Promise<RunPlan[]> {
+/** Every visible run, plus the held tool calls the signed-in person may answer. */
+export async function loadRuns(agents: AgentDef[]): Promise<{ runs: RunPlan[]; waiting: RunApproval[] }> {
   const body = await agentApi.list();
-  return (body.runs ?? []).map((run) => planFromRun(run, agents)).sort((a, b) => b.createdAt - a.createdAt);
+  return {
+    runs: (body.runs ?? []).map((run) => planFromRun(run, agents)).sort((a, b) => b.createdAt - a.createdAt),
+    waiting: body.pending_approvals ?? [],
+  };
 }
 
 /** One run with its events, or null when it does not exist. */
 export async function loadRun(id: string, agents: AgentDef[]): Promise<RunPlan | null> {
   try {
-    const [{ run }, { events }] = await Promise.all([agentApi.run(id), agentApi.events(id)]);
-    return planFromRun(run, agents, events);
+    const [{ run, pending_approvals, can_decide }, { events }] = await Promise.all([agentApi.run(id), agentApi.events(id)]);
+    return planFromRun(run, agents, events, { approvals: pending_approvals, canDecide: can_decide });
   } catch (err) {
     if (err instanceof AgentRequestError && err.status === 401) throw err;
     return null;

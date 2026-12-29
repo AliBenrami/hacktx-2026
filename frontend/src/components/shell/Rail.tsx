@@ -9,7 +9,6 @@ import { endSession } from "@/product/supabase";
 import { isTerminal } from "@/lib/live";
 import { canUseThreads } from "@/lib/permissions";
 import { useStore } from "@/lib/store";
-import { usePendingApprovals } from "@/components/approvals/usePendingApprovals";
 import { useEmployee } from "./ConsoleGate";
 import s from "./Rail.module.css";
 
@@ -20,6 +19,7 @@ const groups: { href: string; label: string; icon: IconName }[][] = [
     { href: "/agents", label: "Agents", icon: "bot" },
     { href: "/automations", label: "Automations", icon: "clock" },
     { href: "/tools", label: "Tools", icon: "wrench" },
+    { href: "/requests", label: "Requests", icon: "scroll-text" },
   ],
 ];
 
@@ -46,8 +46,8 @@ export default function Rail() {
   const path = usePathname();
   const router = useRouter();
   const employee = useEmployee();
-  const { live } = useStore();
-  const waiting = usePendingApprovals().approvals.length;
+  const { live, waiting: held } = useStore();
+  const waiting = held.length;
   const running = live ? !isTerminal(live.final) : false;
   const active = (href: string) => (href === "/dashboard" ? path === "/dashboard" || path.startsWith("/live-run") : path.startsWith(href));
   const [open, setOpen] = useState(false);

@@ -1,0 +1,7 @@
+.input { margin: 10px 0 0; display: grid; gap: 8px; max-height: 320px; overflow-y: auto; }
+.input div { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 12px; }
+.input dt { color: var(--ink-3); font: 400 12px/1.6 var(--mono); }
+.input dd { margin: 0; color: var(--ink); font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 720px) { .input div { grid-template-columns: 1fr; gap: 2px; } }
+.files div { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+.files dd { font: 400 12px/1.6 var(--mono); }

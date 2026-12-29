@@ -50,19 +50,38 @@ func (s *Server) proxyAgent(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, platform.Fail(http.StatusBadGateway, "bad_gateway", "The agent API is not configured"))
 		return
 	}
-	proxy := httputil.NewSingleHostReverseProxy(upstream)
-	proxy.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, _ error) {
-		writeErr(w, platform.Fail(http.StatusBadGateway, "bad_gateway", "The agent API is not reachable"))
+	agentProxy(upstream, actor).ServeHTTP(w, r)
+}
+
+// agentProxy forwards to the agent process as actor. It uses Rewrite, not
+// Director: Rewrite runs after the headers a client lists in Connection are
+// dropped, so a client cannot have the employee headers dropped with them.
+func agentProxy(upstream *url.URL, actor platform.Actor) *httputil.ReverseProxy {
+	return &httputil.ReverseProxy{
+		Rewrite: func(p *httputil.ProxyRequest) {
+			p.SetURL(upstream)
+			p.Out.URL.Path = strings.TrimSuffix(upstream.Path, "/") + agentUpstreamPath(p.In.URL.Path)
+			p.Out.URL.RawPath = ""
+			stampEmployee(p.Out, actor)
+		},
+		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
+			writeErr(w, platform.Fail(http.StatusBadGateway, "bad_gateway", "The agent API is not reachable"))
+		},
 	}
-	director := proxy.Director
-	proxy.Director = func(req *http.Request) {
-		director(req)
-		req.URL.Path = agentUpstreamPath(r.URL.Path)
-		req.URL.RawQuery = r.URL.RawQuery
-		req.Host = upstream.Host
-		stampEmployee(req, actor)
-	}
-	proxy.ServeHTTP(w, r)
+}
+
+// agentRunRequest is every field a run start may carry. The body is decoded
+// into it and re-encoded, so the agent service reads the values checked here
+// and not another spelling of the same field.
+type agentRunRequest struct {
+	AgentID       string              `json:"agent_id"`
+	AgentVersion  string              `json:"agent_version"`
+	ModelID       string              `json:"model_id,omitempty"`
+	Input         json.RawMessage     `json:"input,omitempty"`
+	Limits        json.RawMessage     `json:"limits,omitempty"`
+	ProjectID     string              `json:"project_id,omitempty"`
+	ActorID       string              `json:"actor_id,omitempty"`
+	SharedContext []map[string]string `json:"shared_context,omitempty"`
 }
 
 // prepareAgentRun replaces client-supplied context with rows visible to this
@@ -85,19 +104,14 @@ func (s *Server) prepareAgentRun(w http.ResponseWriter, r *http.Request, actor p
 // prepareAgentRunPayload also serves the automation worker. Both manual and
 // scheduled starts resolve project context using the run owner's current grant.
 func (s *Server) prepareAgentRunPayload(ctx context.Context, data []byte, actor platform.Actor) ([]byte, error) {
-	var payload map[string]json.RawMessage
-	if json.Unmarshal(data, &payload) != nil || payload == nil {
+	var payload agentRunRequest
+	if json.Unmarshal(data, &payload) != nil {
 		return nil, platform.Fail(http.StatusBadRequest, "invalid_input", "Invalid run request")
 	}
-	delete(payload, "shared_context")
-	delete(payload, "actor_id")
-	var projectID string
-	if raw, ok := payload["project_id"]; ok && json.Unmarshal(raw, &projectID) != nil {
-		return nil, platform.Fail(http.StatusBadRequest, "invalid_input", "Invalid project ID")
-	}
+	payload.ActorID, payload.SharedContext = "", nil
+	projectID, agentID := payload.ProjectID, payload.AgentID
 	if projectID != "" {
-		var agentID string
-		if json.Unmarshal(payload["agent_id"], &agentID) != nil || agentID == "" {
+		if agentID == "" {
 			return nil, platform.Fail(http.StatusBadRequest, "invalid_input", "Invalid agent ID")
 		}
 		var snippets []map[string]string
@@ -129,10 +143,7 @@ func (s *Server) prepareAgentRunPayload(ctx context.Context, data []byte, actor 
 		if err != nil {
 			return nil, err
 		}
-		payload["actor_id"], _ = json.Marshal(actor.ID)
-		payload["shared_context"], _ = json.Marshal(snippets)
-	} else {
-		delete(payload, "project_id")
+		payload.ActorID, payload.SharedContext = actor.ID, snippets
 	}
 	data, err := json.Marshal(payload)
 	if err != nil {
@@ -170,6 +181,14 @@ func allowAgent(actor platform.Actor, method, path, agentID string) error {
 		rest := strings.TrimPrefix(path, "/agent-api/tool-packs/")
 		parts := strings.Split(rest, "/")
 		if len(parts) == 2 && (parts[1] == "connect" || parts[1] == "disconnect" || parts[1] == "test") || len(parts) == 3 && parts[1] == "oauth" && parts[2] == "start" {
+			return nil
+		}
+	}
+	// The agent service lets only a run's owner, or a role that runs the
+	// service, answer its approvals or cancel it.
+	if rest, ok := strings.CutPrefix(path, "/agent-api/agent-runs/"); ok && method == http.MethodPost {
+		parts := strings.Split(rest, "/")
+		if len(parts) == 3 && parts[1] == "approvals" || len(parts) == 2 && parts[1] == "cancel" {
 			return nil
 		}
 	}
@@ -216,7 +235,7 @@ func stampEmployee(req *http.Request, actor platform.Actor) {
 	for _, key := range []string{
 		"Authorization", "X-NMC3-Console", platform.ActorHeader,
 		platform.InternalHeader, platform.UserHeader, platform.EmailHeader,
-		platform.TenantHeader, platform.RolesHeader,
+		platform.TenantHeader, platform.RolesHeader, platform.WorkerHeader,
 	} {
 		req.Header.Del(key)
 	}

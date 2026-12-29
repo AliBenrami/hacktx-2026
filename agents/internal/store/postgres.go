@@ -77,11 +77,15 @@ func (s *Postgres) Get(ctx context.Context, runID string) (contracts.Run, error)
 	return run, nil
 }
 
-func (s *Postgres) ListRuns(ctx context.Context, limit int) ([]contracts.Run, error) {
+func (s *Postgres) ListRuns(ctx context.Context, filter contracts.RunFilter) ([]contracts.Run, error) {
+	limit := filter.Limit
 	if limit <= 0 || limit > 40 {
 		limit = 40
 	}
-	rows, err := s.Pool.Query(ctx, `select snapshot from nmc3.runs order by created_at desc limit $1`, limit)
+	rows, err := s.Pool.Query(ctx, `select snapshot from nmc3.runs
+		where ($2 = '' or coalesce(snapshot->>'tenant_id', '') in ('', $2))
+		and ($3 = '' or (snapshot->>'actor_id' = $3 and snapshot->>'tenant_id' = $2))
+		order by created_at desc limit $1`, limit, filter.TenantID, filter.ActorID)
 	if err != nil {
 		return nil, err
 	}

@@ -283,8 +283,8 @@ func validateTool(tool Tool) []FieldError {
 	if strings.TrimSpace(tool.Description) == "" {
 		add("description", "is required")
 	}
-	if tool.SideEffect != "READ_ONLY" {
-		add("side_effect", "must be READ_ONLY")
+	if tool.SideEffect != "READ_ONLY" && tool.SideEffect != "WRITE" {
+		add("side_effect", "must be READ_ONLY or WRITE")
 	}
 	if tool.TimeoutSeconds <= 0 {
 		add("timeout_seconds", "must be greater than zero")

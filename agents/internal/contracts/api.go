@@ -32,10 +32,30 @@ type StartRunResponse struct {
 
 type RunResponse struct {
 	Run Run `json:"run"`
+	// PendingApprovals are tool calls the run is holding for a person.
+	PendingApprovals []RunApproval `json:"pending_approvals,omitempty"`
+	// CanDecide is true when the caller may answer them.
+	CanDecide bool `json:"can_decide,omitempty"`
 }
 
 type RunsResponse struct {
 	Runs []Run `json:"runs"`
+	// PendingApprovals are held tool calls, across these runs, that the caller
+	// may answer.
+	PendingApprovals []RunApproval `json:"pending_approvals,omitempty"`
+}
+
+// ModelOption is a model a run or an agent definition may name.
+type ModelOption struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Tools bool   `json:"tools"`
+}
+
+type ModelsResponse struct {
+	Models []ModelOption `json:"models"`
+	// Default is used when neither the run nor the agent names a model.
+	Default string `json:"default"`
 }
 
 type EventsResponse struct {

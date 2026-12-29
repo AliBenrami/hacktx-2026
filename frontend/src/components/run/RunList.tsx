@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { stateColor } from "@/components/ui/StatePill";
-import { ago, secs } from "@/lib/format";
+import { ago, secs, words } from "@/lib/format";
 import { useNow, useStore } from "@/lib/store";
 import type { RunView } from "@/lib/types";
 import s from "./RunList.module.css";
@@ -22,7 +22,7 @@ export default function RunList({ runs, current, showAgent }: { runs: RunView[];
               <small>{r.plan.id}{showAgent && ` · ${agentById(r.plan.agent)?.name}`} · {ago(r.plan.createdAt, now)}</small>
             </div>
             <span className={`${s.t} ${r.state === "FAILED" || r.state === "CANCELLED" ? "c-err" : ""}`}>
-              {r.state === "FAILED" ? r.plan.error?.toLowerCase() : r.state === "CANCELLED" ? "cancelled" : r.state === "RUNNING" ? "…" : secs(r.elapsed)}
+              {r.state === "FAILED" ? words(r.plan.error ?? "FAILED") : r.state === "CANCELLED" ? "cancelled" : r.state === "RUNNING" ? "…" : secs(r.elapsed)}
             </span>
           </Link>
         </li>

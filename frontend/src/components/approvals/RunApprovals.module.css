@@ -1,0 +1,8 @@
+.banner { border-color: var(--warn); background: var(--warn-soft); }
+.item { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; padding: 16px 20px; }
+.item + .item { border-top: 1px solid var(--line); }
+.item p { color: var(--ink-2); font-size: 13px; max-width: 240px; }
+.what { min-width: 0; flex: 1; }
+.what b { color: var(--ink); font-weight: 500; }
+.actions { display: flex; gap: 8px; flex-shrink: 0; }
+@media (max-width: 720px) { .item { flex-direction: column; } }

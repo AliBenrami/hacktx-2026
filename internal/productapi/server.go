@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"mime"
 	"net/http"
 	"slices"
 	"strconv"
@@ -48,6 +49,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/organization", s.authed(func(w http.ResponseWriter, r *http.Request, ctx context.Context, tx pgx.Tx, actor platform.Actor) (int, any, error) {
 		body, err := organization.Directory(ctx, tx)
 		return http.StatusOK, body, err
+	}))
+	mux.HandleFunc("GET /api/v1/members", s.authed(func(w http.ResponseWriter, r *http.Request, ctx context.Context, tx pgx.Tx, actor platform.Actor) (int, any, error) {
+		items, err := organization.Members(ctx, tx, actor)
+		return http.StatusOK, map[string]any{"items": items}, err
 	}))
 	mux.HandleFunc("GET /api/v1/notifications", s.authed(func(w http.ResponseWriter, r *http.Request, ctx context.Context, tx pgx.Tx, actor platform.Actor) (int, any, error) {
 		items, err := notifications.List(ctx, tx, actor)
@@ -557,11 +562,11 @@ func (s *Server) initiateFile(w http.ResponseWriter, r *http.Request, ctx contex
 }
 
 func (s *Server) uploadFile(w http.ResponseWriter, r *http.Request, ctx context.Context, tx pgx.Tx, actor platform.Actor) (int, any, error) {
-	data, err := io.ReadAll(io.LimitReader(r.Body, 5<<20))
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 5<<20))
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, platform.Fail(http.StatusRequestEntityTooLarge, "too_large", "Files must be 5 MB or smaller")
 	}
-	if err := documents.WriteBytes(s.Config.StorageDir, r.PathValue("id"), data); err != nil {
+	if err := documents.WriteBytes(ctx, tx, actor, s.Config.StorageDir, r.PathValue("id"), data); err != nil {
 		return 0, nil, err
 	}
 	return http.StatusOK, map[string]string{"state": "uploaded"}, nil
@@ -580,7 +585,7 @@ func (s *Server) downloadFile(w http.ResponseWriter, r *http.Request, ctx contex
 		return 0, nil, err
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Disposition", "attachment; filename="+item.Filename)
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": item.Filename}))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
 	return 0, nil, nil

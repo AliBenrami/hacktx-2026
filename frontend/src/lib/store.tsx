@@ -6,7 +6,7 @@
 import { usePathname, useRouter } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { endSession } from "@/product/supabase";
-import { AgentRequestError, agentApi } from "./api";
+import { AgentRequestError, agentApi, type RunApproval } from "./api";
 import { limitsToWire, loadAgents } from "./agents";
 import { isTerminal, loadRun, loadRuns } from "./live";
 import { materialize } from "./replay";
@@ -24,7 +24,11 @@ type Store = {
   live: RunPlan | null;
   plan: (id: string) => RunPlan | undefined;
   /** Starts a run on the service and resolves with its id. Rejects with the service's message. */
-  startRun: (o: { agent: string; task: string; period?: string; limits?: Limits }) => Promise<string>;
+  startRun: (o: { agent: string; input: Record<string, unknown>; model?: string; limits?: Limits }) => Promise<string>;
+  /** Held tool calls the signed-in person may answer, across every run. */
+  waiting: RunApproval[];
+  /** Drops a decided tool call for good, whatever an earlier poll still reports. */
+  markAnswered: (id: string) => void;
   cancelRun: (id: string) => Promise<void>;
   refresh: () => Promise<void>;
   refreshAgents: () => Promise<void>;
@@ -48,6 +52,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [now, setNow] = useState(0);
   const [agents, setAgents] = useState<AgentDef[]>([]);
   const [runs, setRuns] = useState<RunPlan[]>([]);
+  const [waiting, setWaiting] = useState<RunApproval[]>([]);
   const [drawer, setDrawer] = useState<DrawerState>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [serviceError, setServiceError] = useState<string | null>(null);
@@ -64,9 +69,22 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     void endSession().then(() => router.replace(`/sign-in?next=${encodeURIComponent(pathname)}`));
   }, [router, pathname]);
 
+  // Answers can arrive out of order; an older one must not undo a newer one.
+  const asked = useRef(0);
+  const applied = useRef(0);
+  const answered = useRef(new Set<string>());
+  const markAnswered = useCallback((id: string) => {
+    answered.current.add(id);
+    setWaiting((held) => held.filter((a) => a.id !== id));
+  }, []);
   const refresh = useCallback(async () => {
+    const turn = ++asked.current;
     try {
-      setRuns(await loadRuns(agentsRef.current));
+      const next = await loadRuns(agentsRef.current);
+      if (turn < applied.current) return;
+      applied.current = turn;
+      setRuns(next.runs);
+      setWaiting(next.waiting.filter((a) => !answered.current.has(a.id)));
       setServiceError(null);
     } catch (err) {
       if (err instanceof AgentRequestError && err.status === 401) expire();
@@ -102,12 +120,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     return () => { stop = true; clearInterval(poll); clearInterval(tick); };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const startRun = useCallback<Store["startRun"]>(async ({ agent, task, period, limits }) => {
+  const startRun = useCallback<Store["startRun"]>(async ({ agent, input, model, limits }) => {
     const def = agentsRef.current.find((a) => a.id === agent);
     if (!def) throw new Error(`Unknown agent ${agent}`);
-    const input = period ? { task, period } : { task };
     const started = await agentApi.start({
-      agent_id: def.id, agent_version: def.version, input,
+      agent_id: def.id, agent_version: def.version, input, ...(model ? { model_id: model } : {}),
       limits: limitsToWire(limits ?? def.limits, { max_tokens: def.maxTokens || undefined, max_cost_usd: def.maxCostUsd || undefined }),
     });
     await refresh();
@@ -125,11 +142,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const agentById = useCallback((id: string) => agents.find((a) => a.id === id), [agents]);
 
   const value = useMemo<Store>(() => ({
-    agents, agentById, runs, live, plan, startRun, cancelRun, refresh, refreshAgents, drawer,
+    agents, agentById, runs, waiting, markAnswered, live, plan, startRun, cancelRun, refresh, refreshAgents, drawer,
     openAgent: (agent, o) => { setDrawer({ agent, ...o }); },
     closeAgent: () => setDrawer(null),
     toasts, toast, serviceError,
-  }), [agents, agentById, runs, live, plan, startRun, cancelRun, refresh, refreshAgents, drawer, toasts, toast, serviceError]);
+  }), [agents, agentById, runs, waiting, markAnswered, live, plan, startRun, cancelRun, refresh, refreshAgents, drawer, toasts, toast, serviceError]);
 
   if (!ready) return null;
   return (

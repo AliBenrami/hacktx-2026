@@ -168,10 +168,11 @@ func (w *GitHubDeliveryWorker) dispatch(ctx context.Context, id string) {
 		w.finish(ctx, id, "", fmt.Errorf("load rule: %w", err), false, 3)
 		return
 	}
-	if !job.Enabled || job.AgentID != "github-repo-reviewer" || job.AgentVersion != "1.0.0" {
+	if !job.Enabled || job.AgentID != githubReviewer {
 		w.finish(ctx, id, "", fmt.Errorf("GitHub rule is disabled or uses an unsupported agent"), false, job.Attempts)
 		return
 	}
+	job.AgentVersion = githubReviewerVersion
 	var actor platform.Actor
 	err = w.Server.DB.WithUser(ctx, job.OwnerID, job.Email, func(ctx context.Context, tx pgx.Tx) error {
 		loaded, err := organization.Load(ctx, tx, job.OwnerID, job.Email)
@@ -198,7 +199,7 @@ func (w *GitHubDeliveryWorker) dispatch(ctx context.Context, id string) {
 	question := githubEventQuestion(job)
 	input := map[string]string{"question": question, "repository": job.FullName, "branch": job.Branch, "scope": scope}
 	limits := automationLimits{MaxDelegations: 1, MaxConcurrentAgents: 1, MaxToolCalls: 10,
-		MaxModelTurns: 12, MaxTokens: 12000, MaxCostUSD: 2, TimeoutSeconds: 120}
+		MaxModelTurns: 12, MaxTokens: 200000, MaxCostUSD: 2, TimeoutSeconds: 300}
 	requestBody, _ := json.Marshal(map[string]any{"agent_id": job.AgentID, "agent_version": job.AgentVersion,
 		"project_id": job.ProjectID, "input": input, "limits": limits})
 	requestBody, err = w.Server.prepareAgentRunPayload(ctx, requestBody, actor)
@@ -249,7 +250,7 @@ func githubEventQuestion(job githubDispatch) string {
 	if job.EventName == "issues" {
 		question = fmt.Sprintf("Review new issue #%d in %s on branch %s. Summarize progress impact and next steps. Use the repository tools and cite source URLs.", event.Issue.Number, job.FullName, job.Branch)
 	} else {
-		question = fmt.Sprintf("Review pull request #%d targeting %s in %s after %s. Summarize changes, risks, and next steps. Use the repository tools and cite source URLs.", event.PullRequest.Number, job.Branch, job.FullName, job.ActionName)
+		question = fmt.Sprintf("Review pull request #%d targeting %s in %s after %s. Read its diff first. Summarize changes, risks, and next steps. Use the repository tools and cite source URLs.", event.PullRequest.Number, job.Branch, job.FullName, job.ActionName)
 	}
 	// The task comes from the project member who created the trigger, not
 	// from the GitHub payload, so it is safe to pass as an instruction.
@@ -311,6 +312,7 @@ func (w *GitHubDeliveryWorker) reconcile(ctx context.Context) error {
 			continue
 		}
 		request.Header.Set(platform.InternalHeader, platform.InternalToken())
+		request.Header.Set(platform.WorkerHeader, "1")
 		response, err := w.Client.Do(request)
 		if err != nil {
 			continue

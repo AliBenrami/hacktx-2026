@@ -1,0 +1,13 @@
+.packs { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.packs .pack { gap: 0; border-bottom: 1px solid var(--line); }
+.packs .pack:last-child { border-bottom: 0; }
+.packs .pack summary { display: flex; align-items: center; gap: 9px; margin: 0; padding: 9px 11px; color: var(--ink); list-style: none; }
+.packs .pack summary::-webkit-details-marker { display: none; }
+.packs .pack summary:hover { background: var(--hover); }
+.packs .pack summary span { flex: 1; }
+.packs .pack summary small { font: 400 11px var(--mono); color: var(--ink-3); }
+.packs .toolRow { display: flex; flex-direction: row; align-items: center; gap: 9px; padding: 6px 11px; cursor: pointer; }
+.packs .toolRow:hover { background: var(--hover); }
+.packs .toolRow:last-child { padding-bottom: 10px; }
+.toolRow input { accent-color: var(--accent); margin: 0; }
+.toolRow > span:nth-child(2) { flex: 1; }

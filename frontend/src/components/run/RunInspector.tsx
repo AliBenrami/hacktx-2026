@@ -2,12 +2,13 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import RunApprovals from "@/components/approvals/ApprovalInbox";
+import RunApprovals from "@/components/approvals/RunApprovals";
 import PageHeader from "@/components/shell/PageHeader";
 import Icon from "@/components/ui/Icon";
 import StatePill from "@/components/ui/StatePill";
 import { clock, compact, usd } from "@/lib/format";
 import { isTerminal } from "@/lib/live";
+import { DEMO_MODEL } from "@/lib/packs";
 import { useStore } from "@/lib/store";
 import type { RunView } from "@/lib/types";
 import ExecutionGraph from "./ExecutionGraph";
@@ -28,7 +29,7 @@ export default function RunInspector({ view }: { view: RunView }) {
     <>
       <PageHeader
         crumbs={<><Link href="/dashboard">Dashboard</Link><span>/</span><b className={s.crumbId}>{p.id}</b></>}
-        title={<><span>{def?.name ?? p.agent}</span><StatePill state={view.state} big /></>}
+        title={<><span>{def?.name ?? p.agent}</span><StatePill state={view.state} big />{p.model === DEMO_MODEL && <span className="tag warn" title="A script made the decisions in this run. Tools and approvals were real.">scripted demo, no AI</span>}</>}
         sub={p.task}
         actions={
           <>
@@ -41,7 +42,7 @@ export default function RunInspector({ view }: { view: RunView }) {
         }
       />
 
-      <RunApprovals runId={p.id} />
+      <RunApprovals plan={p} />
 
       <section className="card rise" style={{ "--d": "60ms" } as React.CSSProperties}>
         <div className="ch">

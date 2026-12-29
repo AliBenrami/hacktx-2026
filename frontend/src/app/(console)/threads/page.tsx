@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { useEmployee } from "@/components/shell/ConsoleGate";
+import ToolInput, { FileChanges } from "@/components/approvals/ToolInput";
 import Icon from "@/components/ui/Icon";
 import { canUseThreads } from "@/lib/permissions";
 import { threadsApi, type Thread, type ThreadRef, type ThreadTool } from "@/lib/threads";
@@ -275,7 +276,11 @@ function ThreadsWorkspace() {
             {thread?.permissions?.map((request) => (
               <div className={s.permissionCard} key={request.id} role="group" aria-label="Agent permission request">
                 <strong>Allow agent action?</strong>
-                <p>{request.action}: {request.resources.join(", ")}</p>
+                {request.metadata?.files?.length
+                  ? <><p>{request.action}</p><FileChanges files={request.metadata.files} /></>
+                  : request.metadata?.input == null
+                  ? <p>{request.action}: {request.resources.join(", ")}</p>
+                  : <><p>{request.action}</p><ToolInput input={request.metadata.input} /></>}
                 <div className={s.permissionActions}>
                   <button type="button" onClick={() => { void replyPermission(request.id, "reject"); }}>Deny</button>
                   <button type="button" onClick={() => { void replyPermission(request.id, "once"); }}>Allow once</button>

@@ -51,6 +51,11 @@ func (r *Runner) repository(ctx context.Context, tool string, args arguments) (a
 	if tool == "get_file" {
 		args["ref"] = grant.Branch
 	}
+	delete(args, "base")
+	switch tool {
+	case "list_pull_requests", "get_pull_request", "get_issue":
+		args["base"] = grant.Branch // only pull requests into the granted branch
+	}
 	delete(args, "scope")
 	return r.github(ctx, Credential{AccessToken: grant.Token}, tool, args)
 }

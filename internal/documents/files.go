@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/khangdoan514/hacktx-2026/internal/platform"
@@ -29,7 +30,33 @@ func Initiate(ctx context.Context, tx pgx.Tx, actor platform.Actor, requestID, f
 	return item, err
 }
 
-func WriteBytes(root string, id string, data []byte) error {
+var fileID = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+
+// awaiting locks a file its owner has announced and not yet finalized. Every
+// path under the storage directory is built from an id that passed this check.
+func awaiting(ctx context.Context, tx pgx.Tx, actor platform.Actor, id string) error {
+	missing := platform.Fail(http.StatusNotFound, "not_found", "Record not found")
+	if !fileID.MatchString(id) {
+		return missing
+	}
+	var state string
+	err := tx.QueryRow(ctx, `SELECT state FROM app.private_files WHERE id = $1 AND owner_id = $2 FOR UPDATE`, id, actor.ID).Scan(&state)
+	if platform.Missing(err) {
+		return missing
+	}
+	if err != nil {
+		return err
+	}
+	if state != "initiated" {
+		return platform.Fail(http.StatusConflict, "conflict", "The file is not awaiting finalization")
+	}
+	return nil
+}
+
+func WriteBytes(ctx context.Context, tx pgx.Tx, actor platform.Actor, root, id string, data []byte) error {
+	if err := awaiting(ctx, tx, actor, id); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(root, 0o750); err != nil {
 		return err
 	}
@@ -37,6 +64,9 @@ func WriteBytes(root string, id string, data []byte) error {
 }
 
 func Finalize(ctx context.Context, tx pgx.Tx, actor platform.Actor, root, id, checksum string) (File, error) {
+	if err := awaiting(ctx, tx, actor, id); err != nil {
+		return File{}, err
+	}
 	data, err := os.ReadFile(filepath.Join(root, id))
 	if err != nil {
 		return File{}, platform.Fail(http.StatusConflict, "conflict", "Upload the bytes before finalizing")
@@ -61,6 +91,9 @@ func Finalize(ctx context.Context, tx pgx.Tx, actor platform.Actor, root, id, ch
 }
 
 func Open(ctx context.Context, tx pgx.Tx, root, id string) (File, []byte, error) {
+	if !fileID.MatchString(id) {
+		return File{}, nil, platform.Fail(http.StatusNotFound, "not_found", "Record not found")
+	}
 	var item File
 	err := tx.QueryRow(ctx, `
 		SELECT id::text, filename, state, COALESCE(checksum, ''), COALESCE(byte_size, 0)

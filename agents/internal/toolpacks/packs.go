@@ -1,6 +1,7 @@
-// Package toolpacks is the built-in tool catalog: ready-made, read-only
-// integrations (GitHub, Google Drive) that a user connects once and an agent
-// then uses by listing the tool ids in allowed_tools.
+// Package toolpacks is the built-in tool catalog: ready-made integrations that
+// a user connects once and an agent then uses by listing the tool ids in
+// allowed_tools. Most tools only read. The few that write are marked, and every
+// call to one waits for a person to approve its exact input.
 //
 // Agents reach the tools through one stdio MCP server (cmd/tools-mcp) that
 // OpenCode starts as the "tools" server, so OpenCode names a tool
@@ -24,6 +25,16 @@ type Tool struct {
 	Description string
 	Properties  map[string]any
 	Required    []string
+	// Writes marks a tool that changes something in the connected service.
+	Writes bool
+}
+
+// SideEffect is the tool's contract side effect: READ_ONLY or WRITE.
+func (t Tool) SideEffect() string {
+	if t.Writes {
+		return "WRITE"
+	}
+	return "READ_ONLY"
 }
 
 // Pack is one integration and the credential it needs.
@@ -32,6 +43,7 @@ type Pack struct {
 	Name        string
 	Description string
 	TokenHint   string // what to paste when a token is accepted; empty if OAuth only
+	NoAccount   bool   // works without connecting anything
 	Tools       []Tool
 }
 
@@ -42,7 +54,11 @@ func (p Pack) ToolID(t Tool) string { return p.ID + "." + t.Name }
 func (p Pack) OpenCodeName(t Tool) string { return ServerName + "_" + p.ID + "_" + t.Name }
 
 func (t Tool) inputSchema() map[string]any {
-	schema := map[string]any{"type": "object", "properties": t.Properties, "additionalProperties": false}
+	properties := t.Properties
+	if properties == nil {
+		properties = map[string]any{}
+	}
+	schema := map[string]any{"type": "object", "properties": properties, "additionalProperties": false}
 	if len(t.Required) > 0 {
 		schema["required"] = t.Required
 	}
@@ -74,14 +90,16 @@ func num(desc string) map[string]any { return map[string]any{"type": "integer", 
 
 var limitProp = num("Maximum results, 1 to 30 (default 10)")
 
+var projectProp = str("Project path, for example group/project")
+
 // Packs returns the catalog in display order.
 func Packs() []Pack {
 	return []Pack{
 		{
 			ID:          "github",
 			Name:        "GitHub",
-			Description: "Search repositories and code, read files, issues and pull requests. Read-only.",
-			TokenHint:   "A personal access token (classic or fine-grained, repo read access).",
+			Description: "Search code, review pull requests, check CI and commits. Can open issues and comment with your approval.",
+			TokenHint:   "A personal access token. Read access is enough; add Issues write access to let agents propose issues and comments.",
 			Tools: []Tool{
 				{Name: "search_repositories", Description: "Search GitHub repositories", Properties: map[string]any{"query": str("GitHub repository search query"), "limit": limitProp}, Required: []string{"query"}},
 				{Name: "search_code", Description: "Search code across GitHub", Properties: map[string]any{"query": str("GitHub code search query, e.g. 'foo repo:owner/name'"), "limit": limitProp}, Required: []string{"query"}},
@@ -89,6 +107,61 @@ func Packs() []Pack {
 				{Name: "list_issues", Description: "List issues in a repository", Properties: map[string]any{"owner": str("Repository owner"), "repo": str("Repository name"), "state": str("open, closed or all (default open)"), "limit": limitProp}, Required: []string{"owner", "repo"}},
 				{Name: "get_issue", Description: "Read one issue or pull request with its body", Properties: map[string]any{"owner": str("Repository owner"), "repo": str("Repository name"), "number": num("Issue or pull request number")}, Required: []string{"owner", "repo", "number"}},
 				{Name: "list_pull_requests", Description: "List pull requests in a repository", Properties: map[string]any{"owner": str("Repository owner"), "repo": str("Repository name"), "state": str("open, closed or all (default open)"), "limit": limitProp}, Required: []string{"owner", "repo"}},
+				{Name: "get_pull_request", Description: "Read a pull request with its changed files and diff", Properties: map[string]any{"owner": str("Repository owner"), "repo": str("Repository name"), "number": num("Pull request number")}, Required: []string{"owner", "repo", "number"}},
+				{Name: "list_commits", Description: "List recent commits", Properties: map[string]any{"owner": str("Repository owner"), "repo": str("Repository name"), "ref": str("Branch, tag or commit (optional)"), "path": str("Only commits touching this path (optional)"), "limit": limitProp}, Required: []string{"owner", "repo"}},
+				{Name: "list_checks", Description: "List CI check results for a branch, tag or commit", Properties: map[string]any{"owner": str("Repository owner"), "repo": str("Repository name"), "ref": str("Branch, tag or commit SHA (default: the default branch)")}, Required: []string{"owner", "repo"}},
+				{Name: "create_issue", Description: "Open an issue. A person approves the text first", Properties: map[string]any{"owner": str("Repository owner"), "repo": str("Repository name"), "title": str("Issue title"), "body": str("Issue body in Markdown")}, Required: []string{"owner", "repo", "title", "body"}, Writes: true},
+				{Name: "add_comment", Description: "Comment on an issue or pull request. A person approves the text first", Properties: map[string]any{"owner": str("Repository owner"), "repo": str("Repository name"), "number": num("Issue or pull request number"), "body": str("Comment in Markdown")}, Required: []string{"owner", "repo", "number", "body"}, Writes: true},
+			},
+		},
+		{
+			ID: "linear", Name: "Linear",
+			Description: "Search and read issues across your workspace. Can create issues and comment with your approval.",
+			TokenHint:   "A personal API key from Linear's Security & access settings.",
+			Tools: []Tool{
+				{Name: "search_issues", Description: "Search issues by text", Properties: map[string]any{"query": str("Words to search for"), "limit": limitProp}, Required: []string{"query"}},
+				{Name: "get_issue", Description: "Read an issue with its description and comments", Properties: map[string]any{"issue": str("Issue identifier, for example ENG-123")}, Required: []string{"issue"}},
+				{Name: "list_teams", Description: "List teams and their keys", Properties: map[string]any{"limit": limitProp}},
+				{Name: "create_issue", Description: "Create an issue. A person approves the text first", Properties: map[string]any{"team": str("Team key, for example ENG"), "title": str("Issue title"), "body": str("Description in Markdown")}, Required: []string{"team", "title", "body"}, Writes: true},
+				{Name: "add_comment", Description: "Comment on an issue. A person approves the text first", Properties: map[string]any{"issue": str("Issue identifier, for example ENG-123"), "body": str("Comment in Markdown")}, Required: []string{"issue", "body"}, Writes: true},
+			},
+		},
+		{
+			ID: "gitlab", Name: "GitLab",
+			Description: "Search projects, read files, review merge requests and check pipelines. Read-only.",
+			TokenHint:   "A personal access token with the read_api scope.",
+			Tools: []Tool{
+				{Name: "search_projects", Description: "Search projects", Properties: map[string]any{"query": str("Project name or path"), "limit": limitProp}, Required: []string{"query"}},
+				{Name: "get_file", Description: "Read a text file from a project", Properties: map[string]any{"project": projectProp, "path": str("File path"), "ref": str("Branch, tag or commit (default: the default branch)")}, Required: []string{"project", "path"}},
+				{Name: "list_issues", Description: "List issues in a project", Properties: map[string]any{"project": projectProp, "state": str("opened, closed or all (default opened)"), "limit": limitProp}, Required: []string{"project"}},
+				{Name: "list_merge_requests", Description: "List merge requests in a project", Properties: map[string]any{"project": projectProp, "state": str("opened, closed, merged or all (default opened)"), "limit": limitProp}, Required: []string{"project"}},
+				{Name: "get_merge_request", Description: "Read a merge request with its diff", Properties: map[string]any{"project": projectProp, "number": num("Merge request number")}, Required: []string{"project", "number"}},
+				{Name: "list_pipelines", Description: "List recent CI pipelines", Properties: map[string]any{"project": projectProp, "ref": str("Branch or tag (optional)"), "limit": limitProp}, Required: []string{"project"}},
+			},
+		},
+		{
+			ID: "sentry", Name: "Sentry",
+			Description: "Find production errors and read the stack trace behind them. Read-only.",
+			TokenHint:   "A user auth token with the org:read and event:read scopes.",
+			Tools: []Tool{
+				{Name: "list_organizations", Description: "List organizations you can access"},
+				{Name: "search_issues", Description: "Search error issues, most recent first", Properties: map[string]any{"organization": str("Organization slug"), "query": str("Sentry search, for example 'is:unresolved level:error' (default is:unresolved)"), "limit": limitProp}, Required: []string{"organization"}},
+				{Name: "get_latest_event", Description: "Read the latest event of an issue with its exception and stack trace", Properties: map[string]any{"organization": str("Organization slug"), "issue_id": str("Numeric issue id from search_issues")}, Required: []string{"organization", "issue_id"}},
+			},
+		},
+		{
+			ID: "tavily", Name: "Web search",
+			Description: "Search the public web through Tavily and get results with source links.",
+			TokenHint:   "A Tavily API key.",
+			Tools: []Tool{
+				{Name: "search", Description: "Search the web and return excerpts with source URLs", Properties: map[string]any{"query": str("What to search for"), "limit": limitProp}, Required: []string{"query"}},
+			},
+		},
+		{
+			ID: "web", Name: "Web pages", NoAccount: true,
+			Description: "Read any public web page as text. Works without an account.",
+			Tools: []Tool{
+				{Name: "read_page", Description: "Read a public web page as text", Properties: map[string]any{"url": str("Full http or https address")}, Required: []string{"url"}},
 			},
 		},
 		{
@@ -100,6 +173,7 @@ func Packs() []Pack {
 				{Name: "list_issues", Description: "List issues in the bound repository", Properties: map[string]any{"scope": str("Run's repository scope"), "state": str("open, closed or all (default open)"), "limit": limitProp}, Required: []string{"scope"}},
 				{Name: "get_issue", Description: "Read an issue in the bound repository", Properties: map[string]any{"scope": str("Run's repository scope"), "number": num("Issue number")}, Required: []string{"scope", "number"}},
 				{Name: "list_pull_requests", Description: "List pull requests in the bound repository", Properties: map[string]any{"scope": str("Run's repository scope"), "state": str("open, closed or all (default open)"), "limit": limitProp}, Required: []string{"scope"}},
+				{Name: "get_pull_request", Description: "Read a pull request in the bound repository with its changed files and diff", Properties: map[string]any{"scope": str("Run's repository scope"), "number": num("Pull request number")}, Required: []string{"scope", "number"}},
 			},
 		},
 		{
@@ -144,6 +218,18 @@ func Find(id string) (Pack, bool) {
 		}
 	}
 	return Pack{}, false
+}
+
+// Writes reports whether a contract id names a tool that changes something.
+func Writes(contractID string) bool {
+	packID, name, _ := strings.Cut(contractID, ".")
+	pack, _ := Find(packID)
+	for _, t := range pack.Tools {
+		if t.Name == name {
+			return t.Writes
+		}
+	}
+	return false
 }
 
 // ContractID maps an OpenCode tool name (tools_github_search_code) to the

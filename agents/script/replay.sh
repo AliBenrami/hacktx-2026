@@ -6,7 +6,7 @@ script_dir="$(cd "$(dirname "$0")" && pwd)"
 # Authorization against the application API at :8000/agent-api instead.
 internal=()
 if [[ -n "${NMC3_INTERNAL_TOKEN:-}" ]]; then
-  internal=(-H "X-NMC3-Internal: ${NMC3_INTERNAL_TOKEN}")
+  internal=(-H "X-NMC3-Internal: ${NMC3_INTERNAL_TOKEN}" -H "X-NMC3-Worker: replay")
 fi
 response="$(curl -fsS "${internal[@]}" -H 'Content-Type: application/json' --data-binary "@$script_dir/../examples/vendor-comparison.json" "$api_url/v1/agent-runs")"
 run_id="$(printf '%s' "$response" | python3 -c 'import json,sys; print(json.load(sys.stdin)["run_id"])')"
